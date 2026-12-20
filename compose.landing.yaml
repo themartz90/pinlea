@@ -1,0 +1,10 @@
+# Optional overlay to serve the Pinlea landing page alongside the app.
+# Example: docker compose -f compose.yaml -f compose.landing.yaml up -d
+services:
+  landing:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "${PINLEA_LANDING_PORT:-8092}:80"
+    volumes:
+      - ./landing:/usr/share/nginx/html:ro

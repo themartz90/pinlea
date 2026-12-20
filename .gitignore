@@ -1,0 +1,31 @@
+# Local secrets and runtime data
+.env
+.env.*
+!.env.example
+!.env.*.example
+compose.override.yaml
+update.sh
+secrets/
+data/
+backups/
+uploads/
+*.pem
+*.key
+
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+.vite/
+.cache/
+playwright-report/
+test-results/
+*.tsbuildinfo
+*.log
+
+# Local tools and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

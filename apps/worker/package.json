@@ -1,0 +1,29 @@
+{
+  "name": "@openkeep/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc --noEmit && tsup",
+    "test": "vitest run",
+    "test:engines": "tsx tests/engines.ts",
+    "test:compose": "tsx tests/compose-api.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
+    "@huggingface/transformers": "4.3.2",
+    "@openkeep/db": "workspace:*",
+    "@openkeep/processing": "workspace:*",
+    "pg": "8.23.1",
+    "sharp": "0.35.5",
+    "tesseract.js": "7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "tsup": "9.0.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

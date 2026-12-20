@@ -1,0 +1,27 @@
+[
+  {
+    "id": "headings-and-marks",
+    "markdown": "# Nákupní seznam\n\n## Dnes\n\n**tučně**, *kurzíva*, <u>podtržení</u> a ~~škrtnutí~~.",
+    "expectedMarkdown": "# Nákupní seznam\n\n## Dnes\n\n**tučně**, *kurzíva*, <u>podtržení</u> a ~~škrtnutí~~."
+  },
+  {
+    "id": "nested-lists",
+    "markdown": "1. První\n   - Vnořené\n   - Druhé\n2. Poslední",
+    "expectedMarkdown": "1. První\n   - Vnořené\n   - Druhé\n2. Poslední"
+  },
+  {
+    "id": "code-and-quote",
+    "markdown": "> Poznámka s `inlineCode()`.\n\n```ts\nconst greeting = 'Přihlášení'\n```",
+    "expectedMarkdown": "> Poznámka s `inlineCode()`.\n\n```ts\nconst greeting = 'Přihlášení'\n```"
+  },
+  {
+    "id": "simple-table",
+    "markdown": "| Místo | Stav |\n| --- | --- |\n| Praha | Hotovo |",
+    "expectedMarkdown": "\n| Místo | Stav   |\n| ----- | ------ |\n| Praha | Hotovo |\n"
+  },
+  {
+    "id": "link-and-emoji",
+    "markdown": "[Projekt](https://example.com/docs) 🚀\n\nNapiš na [podporu](mailto:support@example.com).",
+    "expectedMarkdown": "[Projekt](https://example.com/docs) 🚀\n\nNapiš na [podporu](mailto:support@example.com)."
+  }
+]

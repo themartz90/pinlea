@@ -1,0 +1,3 @@
+interface Window {
+  compromised: boolean
+}

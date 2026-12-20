@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinlea · self-hosted notes inspired by Google Keep</title>
+<meta name="description" content="Pinlea is a self-hosted notes app inspired by Google Keep. Notes, checklists, images, drawings, voice memos, reminders, and offline-first sync in Docker.">
+<meta name="keywords" content="pinlea, self-hosted notes, google keep alternative, offline-first notes, markdown notes, checklists, homelab, docker, pwa, postgresql">
+<meta name="author" content="themartz90">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://pinlea.madebymartz.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pinlea">
+<meta property="og:title" content="Pinlea · self-hosted notes inspired by Google Keep">
+<meta property="og:description" content="Free, self-hosted notes, checklists, media, and reminders with offline-first sync. Runs in Docker with PostgreSQL.">
+<meta property="og:url" content="https://pinlea.madebymartz.com/">
+<meta property="og:image" content="https://pinlea.madebymartz.com/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="600">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pinlea · self-hosted notes inspired by Google Keep">
+<meta name="twitter:description" content="Free, self-hosted notes, checklists, media, and reminders with offline-first sync. Runs in Docker with PostgreSQL.">
+<meta name="twitter:image" content="https://pinlea.madebymartz.com/img/og.png">
+<meta name="theme-color" content="#08100d">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/svg+xml" sizes="any" href="img/logo.svg">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Pinlea",
+  "operatingSystem": "Linux, Docker, Web PWA",
+  "applicationCategory": "ProductivityApplication",
+  "description": "Self-hosted notes, checklists, media, drawings, audio memos, and reminders inspired by Google Keep, with offline-first sync.",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://pinlea.madebymartz.com/",
+  "sameAs": ["https://github.com/themartz90/pinlea"],
+  "image": "https://pinlea.madebymartz.com/img/og.png",
+  "author": { "@type": "Person", "name": "themartz90", "url": "https://github.com/themartz90" }
+}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Plus+Jakarta+Sans:wght@400;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root {
+    --bg: #08100d;
+    --card: #0e1814;
+    --card-elevated: #12211b;
+    --border: rgba(236, 247, 241, .085);
+    --text: #f1f7f4;
+    --muted: rgba(236, 247, 241, .64);
+    --low: rgba(236, 247, 241, .44);
+    --mint: #2ca383;
+    --mint-deep: #1b6b56;
+    --mint-soft: #7ee2c1;
+    --sky-soft: #8fd8ff;
+    --amber: #f5c16c;
+    --coral: #f29b9b;
+    --display: "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif;
+    --ui: "Plus Jakarta Sans", system-ui, sans-serif;
+    --mono: "JetBrains Mono", Consolas, monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 16px;
+    line-height: 1.6;
+    background:
+        radial-gradient(90% 42% at 50% -5%, rgba(44, 163, 131, .16), transparent 62%),
+        var(--bg);
+}
+
+img { max-width: 100%; display: block; }
+
+a { color: var(--mint-soft); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--mint-soft); outline-offset: 3px; border-radius: 4px; }
+
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+/* Nav */
+
+nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 22px 0;
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    color: var(--text);
+    font-family: var(--display);
+    font-size: 19px;
+    font-weight: 800;
+}
+.brand:hover { text-decoration: none; }
+.brand img { width: 34px; height: 34px; }
+
+.nav-links { display: flex; align-items: center; gap: 22px; }
+.nav-links a { color: var(--muted); font-size: 14px; font-weight: 600; }
+.nav-links a:hover { color: var(--text); text-decoration: none; }
+
+.btn {
+    display: inline-block;
+    padding: 11px 20px;
+    color: #fff;
+    font-family: var(--ui);
+    font-size: 14px;
+    font-weight: 700;
+    border: 1px solid rgba(44, 163, 131, .62);
+    border-radius: 11px;
+    background: rgba(27, 107, 86, .52);
+    transition: background .18s ease, border-color .18s ease;
+}
+.btn:hover {
+    background: rgba(44, 163, 131, .52);
+    border-color: rgba(126, 226, 193, .55);
+    text-decoration: none;
+}
+
+.btn-ghost {
+    border-color: rgba(236, 247, 241, .16);
+    background: rgba(236, 247, 241, .05);
+}
+.btn-ghost:hover {
+    background: rgba(236, 247, 241, .11);
+    border-color: rgba(236, 247, 241, .24);
+}
+
+/* Hero */
+
+.eyebrow {
+    color: var(--low);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+}
+
+.hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 44px 0 70px;
+}
+
+.logo-stage { position: relative; margin-bottom: 22px; }
+.glow {
+    position: absolute;
+    inset: -52px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(44, 163, 131, .34), rgba(27, 107, 86, .12) 55%, transparent 78%);
+    animation: breathe 5.5s ease-in-out infinite alternate;
+}
+.bob { position: relative; animation: bob 5.5s ease-in-out infinite alternate; }
+.logo-mark {
+    width: 152px;
+    height: 152px;
+    filter: drop-shadow(0 24px 44px rgba(27, 107, 86, .45));
+    transition: transform .35s ease;
+}
+.logo-stage:hover .logo-mark { transform: rotate(-4deg) scale(1.05); }
+@keyframes bob { from { transform: translateY(-6px); } to { transform: translateY(8px); } }
+@keyframes breathe { from { opacity: .72; transform: scale(.95); } to { opacity: 1; transform: scale(1.07); } }
+
+.hero h1 {
+    margin: 14px 0 18px;
+    font-family: var(--display);
+    font-size: clamp(38px, 5.6vw, 60px);
+    font-weight: 800;
+    line-height: 1.05;
+    letter-spacing: -.015em;
+}
+.hero h1 em {
+    font-style: normal;
+    background: linear-gradient(100deg, var(--mint-soft), var(--sky-soft));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+.hero .lede { max-width: 56ch; color: var(--muted); font-size: 17px; }
+
+.hero-ctas { display: flex; justify-content: center; gap: 12px; margin: 28px 0 22px; flex-wrap: wrap; }
+
+.hero-meta {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 18px;
+    color: var(--low);
+    font-family: var(--mono);
+    font-size: 12.5px;
+}
+.hero-meta b { color: var(--muted); font-weight: 700; }
+
+/* Sections & Showcase */
+
+section { padding: 36px 0; }
+
+.sec-head { max-width: 62ch; margin-bottom: 28px; }
+.sec-head h2 {
+    margin: 10px 0;
+    font-family: var(--display);
+    font-size: clamp(26px, 3.4vw, 36px);
+    font-weight: 800;
+    letter-spacing: -.01em;
+}
+.sec-head p { color: var(--muted); }
+
+.showcase {
+    display: grid;
+    grid-template-columns: 245px 1fr;
+    gap: 22px;
+    align-items: start;
+}
+
+.side-nav { display: flex; flex-direction: column; gap: 6px; }
+
+.side-nav button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    color: var(--muted);
+    font-family: var(--ui);
+    font-size: 14.5px;
+    font-weight: 600;
+    text-align: left;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    background: none;
+    cursor: pointer;
+}
+.side-nav button:hover { color: var(--text); background: rgba(236, 247, 241, .04); }
+.side-nav button.active {
+    color: #fff;
+    border-color: rgba(44, 163, 131, .45);
+    background: rgba(44, 163, 131, .16);
+}
+.side-nav svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: 0 0 18px;
+}
+.side-nav button.active svg { color: var(--mint-soft); }
+
+.side-note {
+    margin-top: 14px;
+    padding: 12px 14px;
+    color: var(--low);
+    font-size: 12.5px;
+    line-height: 1.55;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(236, 247, 241, .02);
+}
+
+.panel { display: none; }
+.panel.active { display: block; animation: panelin .22s ease; }
+@keyframes panelin { from { opacity: 0; } to { opacity: 1; } }
+
+.shot {
+    aspect-ratio: 2560 / 1480;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--card);
+    box-shadow: 0 30px 70px -45px rgba(0, 0, 0, .95);
+}
+.shot img { width: 100%; height: 100%; object-fit: cover; }
+
+.lenses {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 10px;
+}
+.lenses > span {
+    color: var(--low);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+}
+
+.lens-switch {
+    display: inline-flex;
+    gap: 3px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: rgba(236, 247, 241, .025);
+}
+.lens-switch button {
+    padding: 6px 12px;
+    color: var(--low);
+    font-family: var(--ui);
+    font-size: 11.5px;
+    font-weight: 700;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    cursor: pointer;
+}
+.lens-switch button:hover { color: var(--text); }
+.lens-switch button.active {
+    color: #fff;
+    background: linear-gradient(135deg, rgba(44, 163, 131, .38), rgba(143, 216, 255, .20));
+    box-shadow: inset 0 0 0 1px rgba(126, 226, 193, .22);
+}
+
+.board-shot[hidden],
+.phone-shot[hidden] { display: none; }
+.board-shot.active,
+.phone-shot.active { animation: panelin .22s ease; }
+
+.panel p {
+    margin-top: 14px;
+    max-width: 68ch;
+    color: var(--muted);
+    font-size: 14.5px;
+}
+
+/* Split feature sections */
+
+.split {
+    display: grid;
+    grid-template-columns: 1.15fr .85fr;
+    gap: 48px;
+    align-items: center;
+}
+
+.split h2 {
+    margin: 10px 0;
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: clamp(26px, 3.4vw, 36px);
+    letter-spacing: -.01em;
+}
+.split .intro { color: var(--muted); max-width: 52ch; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0; }
+.tag {
+    padding: 8px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    border-radius: 999px;
+    border: 1px solid;
+}
+.tag-mint  { color: var(--mint-soft); border-color: rgba(44, 163, 131, .45); background: rgba(44, 163, 131, .14); }
+.tag-sky   { color: #b5e4ff; border-color: rgba(143, 216, 255, .42); background: rgba(143, 216, 255, .12); }
+.tag-amber { color: #ffe3b0; border-color: rgba(245, 193, 108, .44); background: rgba(245, 193, 108, .12); }
+.tag-coral { color: #ffc5c5; border-color: rgba(242, 155, 155, .42); background: rgba(242, 155, 155, .12); }
+
+.sync-pill {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: 410px;
+    margin-top: 8px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--card);
+    box-shadow: 0 22px 50px -30px rgba(0, 0, 0, .9);
+}
+.sync-pill img { width: 36px; height: 36px; flex: 0 0 36px; }
+.sync-pill b { display: block; font-size: 14px; }
+.sync-pill span { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+
+.sub-note { margin-top: 18px; color: var(--low); font-size: 13px; max-width: 54ch; }
+
+.phone-gallery { width: min(300px, 100%); margin: 0 auto; }
+.phone-gallery .lenses { margin-bottom: 12px; }
+.phone {
+    width: 100%;
+    overflow: hidden;
+    border: 1px solid rgba(236, 247, 241, .14);
+    border-radius: 26px;
+    background: var(--card);
+    box-shadow: 0 40px 80px -40px rgba(0, 0, 0, .95);
+}
+
+/* Sample Forest Mint note card preview */
+
+.sample-card {
+    position: relative;
+    overflow: hidden;
+    min-width: 0;
+    padding: 22px 24px;
+    border: 1px solid rgba(126, 226, 193, .28);
+    border-radius: 18px;
+    background:
+        radial-gradient(120% 100% at 100% 100%, rgba(44, 163, 131, .22), transparent 58%),
+        linear-gradient(160deg, #16382d 0%, #10261f 100%);
+    box-shadow: 0 32px 70px -40px rgba(0, 0, 0, .95);
+}
+.sample-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.sample-card-head b {
+    font-family: var(--display);
+    font-size: 19px;
+    font-weight: 800;
+    color: #f4fbf8;
+}
+.sample-pin {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    color: var(--mint-soft);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+    border: 1px solid rgba(126, 226, 193, .30);
+    border-radius: 999px;
+    background: rgba(126, 226, 193, .10);
+}
+.sample-list {
+    list-style: none;
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.sample-list li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    color: #e6f4ee;
+}
+.sample-list li.done { color: rgba(230, 244, 238, .54); text-decoration: line-through; }
+.sample-box {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    border-radius: 5px;
+    border: 1.5px solid rgba(126, 226, 193, .55);
+    font-size: 11px;
+    font-weight: 700;
+    color: #08100d;
+}
+.sample-list li.done .sample-box {
+    background: var(--mint-soft);
+    border-color: var(--mint-soft);
+}
+.sample-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 18px;
+}
+.sample-chips span {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #d6f1e6;
+    border: 1px solid rgba(236, 247, 241, .16);
+    background: rgba(8, 16, 13, .36);
+}
+.sample-foot {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(236, 247, 241, .12);
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    color: rgba(230, 244, 238, .66);
+    font-family: var(--mono);
+    font-size: 11.5px;
+}
+
+/* Extras grid */
+
+.extras {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+}
+.extra {
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: rgba(236, 247, 241, .02);
+}
+.extra b {
+    display: block;
+    margin-bottom: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--mint-soft);
+}
+.extra p { color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+
+/* Quick start */
+
+.qs-switch {
+    display: inline-flex;
+    gap: 5px;
+    margin-bottom: 14px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(236, 247, 241, .025);
+}
+.qs-switch button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 40px;
+    padding: 8px 13px;
+    color: var(--muted);
+    font-family: var(--ui);
+    font-size: 13px;
+    font-weight: 700;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    cursor: pointer;
+}
+.qs-switch button:hover { color: var(--text); }
+.qs-switch button.active {
+    color: var(--text);
+    border-color: rgba(44, 163, 131, .45);
+    background: rgba(44, 163, 131, .16);
+}
+.qs-switch small {
+    padding: 2px 6px;
+    color: var(--low);
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    border-radius: 999px;
+    background: rgba(236, 247, 241, .06);
+}
+.qs-switch button.active small { color: var(--mint-soft); }
+
+.terminal {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: #091310;
+    box-shadow: 0 30px 70px -45px rgba(0, 0, 0, .95);
+}
+.term-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+}
+.term-dots { display: flex; gap: 7px; }
+.term-dots i { width: 11px; height: 11px; border-radius: 999px; background: rgba(236, 247, 241, .14); }
+.term-bar button {
+    padding: 6px 12px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: none;
+    cursor: pointer;
+}
+.term-bar button:hover { color: var(--text); background: rgba(236, 247, 241, .06); }
+
+.terminal pre {
+    padding: 20px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.75;
+    color: #d6ede3;
+}
+.terminal .c { color: var(--low); }
+.terminal .p { color: var(--mint-soft); }
+
+.qs-note { margin-top: 14px; color: var(--muted); font-size: 14px; max-width: 72ch; }
+.qs-note code { font-family: var(--mono); font-size: 13px; color: var(--text); }
+
+/* Footer */
+
+footer {
+    margin-top: 60px;
+    padding: 34px 0 44px;
+    border-top: 1px solid var(--border);
+}
+
+.foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.foot-links { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.foot-links a { color: var(--muted); font-size: 13.5px; }
+.foot-links a:hover { color: var(--text); }
+
+.foot-links .support-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin: -7px 0;
+    padding: 7px 11px;
+    color: #fff1a8;
+    font-size: 12.5px;
+    font-weight: 700;
+    border: 1px solid rgba(255, 221, 0, .28);
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(255, 221, 0, .13), rgba(44, 163, 131, .14));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 8px 24px rgba(255, 221, 0, .05);
+    transition: color .2s ease, border-color .2s ease, background .2s ease, transform .2s ease;
+}
+.foot-links .support-link svg { width: 15px; height: 15px; color: #ffdd00; }
+.foot-links .support-link:hover {
+    color: #fff8cf;
+    text-decoration: none;
+    border-color: rgba(255, 221, 0, .48);
+    background: linear-gradient(135deg, rgba(255, 221, 0, .20), rgba(44, 163, 131, .20));
+    transform: translateY(-1px);
+}
+
+.credit { color: var(--low); font-size: 12.5px; max-width: 62ch; line-height: 1.6; }
+
+/* Responsive & reduced motion */
+
+@media (max-width: 900px) {
+    .logo-mark { width: 128px; height: 128px; }
+    .showcase { grid-template-columns: 1fr; }
+    .side-nav { flex-direction: row; flex-wrap: wrap; }
+    .side-note { display: none; }
+    .split { grid-template-columns: 1fr; gap: 32px; }
+    .extras { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 520px) {
+    .extras { grid-template-columns: 1fr; }
+    .nav-links a.gh-text { display: none; }
+    .qs-switch { display: flex; flex-wrap: wrap; width: 100%; }
+    .qs-switch button { flex: 1; justify-content: center; }
+    .lenses > span { display: none; }
+    .lens-switch { width: 100%; }
+    .lens-switch button { flex: 1; padding-inline: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .panel.active, .board-shot.active, .phone-shot.active, .glow, .bob { animation: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+    <nav>
+        <a class="brand" href="#">
+            <img src="img/logo.svg" alt="">
+            Pinlea
+        </a>
+        <div class="nav-links">
+            <a class="gh-text" href="https://github.com/themartz90/pinlea">GitHub</a>
+            <a class="btn btn-ghost" href="#quick-start">Quick start</a>
+        </div>
+    </nav>
+
+    <header class="hero">
+        <div class="logo-stage">
+            <span class="glow"></span>
+            <div class="bob"><img class="logo-mark" src="img/logo.svg" alt=""></div>
+        </div>
+        <span class="eyebrow">Self-hosted · Open source · Docker · PWA</span>
+        <h1>Your notes, <em>kept at home</em>.</h1>
+        <p class="lede">Pinlea is a self-hosted notes app inspired by Google Keep. Write notes and checklists, attach images, drawings, or voice memos, organize with colors and labels, and keep working offline.</p>
+        <div class="hero-ctas">
+            <a class="btn" href="#quick-start">Get started</a>
+            <a class="btn btn-ghost" href="https://github.com/themartz90/pinlea">View on GitHub</a>
+        </div>
+        <div class="hero-meta">
+            <span><a href="https://github.com/themartz90/pinlea/releases"><b>Releases</b></a></span>
+            <span><b>MIT</b> license</span>
+            <span><b>amd64 + arm64</b> image</span>
+        </div>
+    </header>
+
+    <section id="views">
+        <div class="sec-head">
+            <span class="eyebrow">The board</span>
+            <h2>A look inside Pinlea</h2>
+            <p>Sample notes are shown below. Switch between masonry, equal-height grid, and list layouts, in light or dark theme.</p>
+        </div>
+        <div class="showcase">
+            <div class="side-nav" role="tablist" aria-label="Pinlea views">
+                <button class="active" type="button" role="tab" aria-selected="true" data-panel="p-board">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="8" rx="1.5"/><rect x="14" y="4" width="6" height="5" rx="1.5"/><rect x="4" y="15" width="6" height="5" rx="1.5"/><rect x="14" y="12" width="6" height="8" rx="1.5"/></svg>
+                    Note Board
+                </button>
+                <button type="button" role="tab" aria-selected="false" data-panel="p-grid">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>
+                    Aligned Grid
+                </button>
+                <button type="button" role="tab" aria-selected="false" data-panel="p-editor">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>
+                    Editor &amp; Links
+                </button>
+                <div class="side-note">Archive, Trash, Reminders, Labels, and Settings sit in the sidebar. Every card color and background adapts to light and dark themes.</div>
+            </div>
+            <div>
+                <div class="panel active" id="p-board" role="tabpanel" data-shot-gallery>
+                    <div class="lenses">
+                        <span>Board theme</span>
+                        <div class="lens-switch" role="tablist" aria-label="Note Board theme">
+                            <button class="active" type="button" role="tab" aria-selected="true" aria-controls="board-dark" data-board-shot="board-dark">Dark</button>
+                            <button type="button" role="tab" aria-selected="false" aria-controls="board-light" data-board-shot="board-light">Light</button>
+                        </div>
+                    </div>
+                    <div class="shot board-shot active" id="board-dark" role="tabpanel"><img src="img/board-dark.png" alt="Pinlea note board in dark theme with pinned notes, colors, labels, and link previews"></div>
+                    <div class="shot board-shot" id="board-light" role="tabpanel" hidden><img src="img/board-light.png" alt="Pinlea note board in light theme with colorful note cards and backgrounds" loading="lazy"></div>
+                    <p>Pin notes to the top, group the rest with labels, and filter by color, checklists, reminders, or attachments. Edits save to your browser first and sync to PostgreSQL in the background.</p>
+                </div>
+                <div class="panel" id="p-grid" role="tabpanel">
+                    <div class="shot"><img src="img/grid-dark.png" alt="Pinlea aligned equal-height grid layout in dark theme" loading="lazy"></div>
+                    <p>Prefer tidy rows over staggered masonry cards? Switch to the equal-height aligned grid or single-column list view, with comfortable or compact density saved per device.</p>
+                </div>
+                <div class="panel" id="p-editor" role="tabpanel">
+                    <div class="shot"><img src="img/editor-dark.png" alt="Pinlea note editor with Markdown formatting, color picker, and revision history" loading="lazy"></div>
+                    <p>Write with Markdown formatting or switch to a reorderable checklist. Paste a URL to get an opt-in link preview card, pick from 25 colors and 13 backgrounds, or inspect and restore older revisions.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="mobile">
+        <div class="split">
+            <div>
+                <span class="eyebrow">Offline-first PWA</span>
+                <h2>Works on your phone, even offline</h2>
+                <p class="intro">Install Pinlea to your home screen on Android, iOS, or desktop. Changes write straight to local IndexedDB storage and sync when your connection returns. Conflicting edits are kept as copies instead of silently overwritten.</p>
+                <div class="tags">
+                    <span class="tag tag-mint">IndexedDB sync</span>
+                    <span class="tag tag-sky">Installable PWA</span>
+                    <span class="tag tag-amber">Reminders</span>
+                    <span class="tag tag-mint">Markdown &amp; checklists</span>
+                    <span class="tag tag-coral">25 colors</span>
+                    <span class="tag tag-sky">13 backgrounds</span>
+                </div>
+                <div class="sync-pill" role="img" aria-label="Example local sync status">
+                    <img src="img/logo.svg" alt="">
+                    <span>
+                        <b>Saved on device · Synced</b>
+                        <span>Offline queue clear · 2 reminders due today</span>
+                    </span>
+                </div>
+                <p class="sub-note">Several isolated accounts can share one server, and every note has a single owner. Pinlea does not add shared editing, public links, or cloud sync.</p>
+            </div>
+            <div class="phone-gallery" data-shot-gallery>
+                <div class="lenses">
+                    <span>On your phone</span>
+                    <div class="lens-switch" role="tablist" aria-label="Mobile theme">
+                        <button class="active" type="button" role="tab" aria-selected="true" aria-controls="mobile-dark" data-phone-shot="mobile-dark">Dark</button>
+                        <button type="button" role="tab" aria-selected="false" aria-controls="mobile-light" data-phone-shot="mobile-light">Light</button>
+                    </div>
+                </div>
+                <div class="phone phone-shot active" id="mobile-dark" role="tabpanel"><img src="img/mobile-dark.png" alt="Pinlea mobile PWA board in dark theme" loading="lazy"></div>
+                <div class="phone phone-shot" id="mobile-light" role="tabpanel" hidden><img src="img/mobile-light.png" alt="Pinlea mobile PWA board in light theme" loading="lazy"></div>
+            </div>
+        </div>
+    </section>
+
+    <section id="data">
+        <div class="split">
+            <div>
+                <span class="eyebrow">Media, import, and API</span>
+                <h2>Keep your notes portable</h2>
+                <p class="intro">Attach photos, hand-drawn sketches, and voice memos. Import existing notes from a Google Keep Takeout ZIP, export portable backups, or talk to your board through the documented REST API.</p>
+                <div class="tags" aria-label="Supported media and integrations">
+                    <span class="tag tag-mint">Google Keep import</span>
+                    <span class="tag tag-amber">Images &amp; drawings</span>
+                    <span class="tag tag-sky">Voice memos</span>
+                    <span class="tag tag-mint">OpenAPI REST API</span>
+                    <span class="tag tag-coral">Browser clipper</span>
+                </div>
+                <p class="sub-note">Need local OCR for images or Whisper transcription for audio memos? Start the optional processing worker with Compose. See the <a href="https://github.com/themartz90/pinlea/blob/main/docs/operations.md">operations guide</a> for configuration details.</p>
+            </div>
+            <figure class="sample-card" aria-label="Sample Pinlea checklist card">
+                <div class="sample-card-head">
+                    <b>Homelab weekend list</b>
+                    <span class="sample-pin">Forest Mint</span>
+                </div>
+                <ul class="sample-list">
+                    <li class="done"><span class="sample-box" aria-hidden="true">✓</span>Import Google Keep Takeout ZIP</li>
+                    <li class="done"><span class="sample-box" aria-hidden="true">✓</span>Point Cloudflare Tunnel to Pinlea</li>
+                    <li><span class="sample-box" aria-hidden="true"></span>Schedule weekly portable backup</li>
+                </ul>
+                <div class="sample-chips">
+                    <span>homelab</span>
+                    <span>Tomorrow · 09:00</span>
+                </div>
+                <div class="sample-foot">
+                    <span>Saved locally · Synced</span>
+                    <span>3 items · rev 4</span>
+                </div>
+            </figure>
+        </div>
+    </section>
+
+    <section id="extras">
+        <div class="extras">
+            <div class="extra">
+                <b>25 colors &amp; 13 backgrounds</b>
+                <p>Color-code notes in light and dark themes, paired with subtle illustrated and minimal card backgrounds.</p>
+            </div>
+            <div class="extra">
+                <b>Optional worker</b>
+                <p>Run just the app and PostgreSQL by default, or enable the processing profile for local OCR and audio transcription.</p>
+            </div>
+            <div class="extra">
+                <b>OpenAPI &amp; clipper</b>
+                <p>Every user-facing action goes through the REST API with personal access tokens and a companion browser clipper.</p>
+            </div>
+            <div class="extra">
+                <b>Honest privacy model</b>
+                <p>No Google account, no analytics, and no cloud AI. Notes live on your own server (trusted operator model, not end-to-end encrypted).</p>
+            </div>
+        </div>
+    </section>
+
+    <section id="quick-start">
+        <div class="sec-head">
+            <span class="eyebrow">Quick start</span>
+            <h2>Run Pinlea with Docker Compose</h2>
+        </div>
+        <div class="qs-switch" role="group" aria-label="Install method">
+            <button class="active" type="button" data-install="compose" aria-pressed="true">Docker Compose <small>Default</small></button>
+            <button type="button" data-install="worker" aria-pressed="false">With worker <small>OCR &amp; audio</small></button>
+            <button type="button" data-install="source" aria-pressed="false">From source <small>Local build</small></button>
+        </div>
+        <div class="terminal">
+            <div class="term-bar">
+                <div class="term-dots"><i></i><i></i><i></i></div>
+                <button type="button" id="copy-btn">Copy</button>
+            </div>
+            <pre id="qs-code">mkdir pinlea <span class="p">&amp;&amp;</span> cd pinlea
+curl -LO https://raw.githubusercontent.com/themartz90/pinlea/main/compose.yaml
+curl -L -o .env https://raw.githubusercontent.com/themartz90/pinlea/main/.env.example
+<span class="c"># edit .env: set POSTGRES_PASSWORD, PINLEA_TOKEN_SECRET, and PINLEA_BASE_URL</span>
+docker compose up -d</pre>
+        </div>
+        <p class="qs-note">Open <code>http://your-host:8080</code> after startup to create the owner account. No default password is built into the image.</p>
+        <p class="qs-note">The <a href="https://github.com/themartz90/pinlea#readme">README</a> covers HTTPS cookies behind a reverse proxy, Web Push reminders, Google Keep import, and portable backups.</p>
+    </section>
+
+    <footer>
+        <div class="foot">
+            <div class="foot-links">
+                <a href="https://github.com/themartz90/pinlea">GitHub</a>
+                <a href="https://github.com/themartz90/pinlea/releases">Releases</a>
+                <a href="https://github.com/themartz90/pinlea/blob/main/docs/api.md">API docs</a>
+                <a class="support-link" href="https://www.buymeacoffee.com/themartz90" target="_blank" rel="noopener noreferrer" aria-label="Support Pinlea on Buy Me a Coffee">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8h13v6a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5V8Zm13 2h1a3 3 0 0 1 0 6h-2M6 2v2m4-2v2m4-2v2"/></svg>
+                    Buy me a coffee
+                </a>
+            </div>
+            <p class="credit">The code is MIT licensed. Made for the homelab. Pinlea is an independent project and is not affiliated with Google.</p>
+        </div>
+    </footer>
+</div>
+
+<script>
+document.querySelectorAll('.side-nav button').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        document.querySelectorAll('.side-nav button').forEach(function (b) {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
+        });
+        document.querySelectorAll('.panel').forEach(function (p) { p.classList.remove('active'); });
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        document.getElementById(btn.dataset.panel).classList.add('active');
+    });
+});
+
+function wireShotPicker(attribute, shotClass) {
+    document.querySelectorAll('[' + attribute + ']').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var gallery = btn.closest('[data-shot-gallery]');
+            gallery.querySelectorAll('[' + attribute + ']').forEach(function (choice) {
+                var selected = choice === btn;
+                choice.classList.toggle('active', selected);
+                choice.setAttribute('aria-selected', selected ? 'true' : 'false');
+            });
+            var prop = attribute.replace('data-', '').replace(/-([a-z])/g, function (_, letter) { return letter.toUpperCase(); });
+            gallery.querySelectorAll('.' + shotClass).forEach(function (shot) {
+                var selected = shot.id === btn.dataset[prop];
+                shot.classList.toggle('active', selected);
+                shot.hidden = !selected;
+            });
+        });
+    });
+}
+
+wireShotPicker('data-board-shot', 'board-shot');
+wireShotPicker('data-phone-shot', 'phone-shot');
+
+var quickStarts = {
+    compose: 'mkdir pinlea <span class="p">&amp;&amp;</span> cd pinlea\n'
+        + 'curl -LO https://raw.githubusercontent.com/themartz90/pinlea/main/compose.yaml\n'
+        + 'curl -L -o .env https://raw.githubusercontent.com/themartz90/pinlea/main/.env.example\n'
+        + '<span class="c"># edit .env: set POSTGRES_PASSWORD, PINLEA_TOKEN_SECRET, and PINLEA_BASE_URL</span>\n'
+        + 'docker compose up -d',
+    worker: 'mkdir pinlea <span class="p">&amp;&amp;</span> cd pinlea\n'
+        + 'curl -LO https://raw.githubusercontent.com/themartz90/pinlea/main/compose.yaml\n'
+        + 'curl -L -o .env https://raw.githubusercontent.com/themartz90/pinlea/main/.env.example\n'
+        + '<span class="c"># starts PostgreSQL, Pinlea, and the local OCR + Whisper worker</span>\n'
+        + 'docker compose --profile processing up -d',
+    source: 'git clone https://github.com/themartz90/pinlea.git <span class="p">&amp;&amp;</span> cd pinlea\n'
+        + 'cp .env.example .env\n'
+        + '<span class="c"># edit .env: set POSTGRES_PASSWORD, PINLEA_TOKEN_SECRET, and PINLEA_BASE_URL</span>\n'
+        + 'docker compose -f compose.yaml -f compose.build.yaml up -d --build'
+};
+
+document.querySelectorAll('[data-install]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        document.querySelectorAll('[data-install]').forEach(function (choice) {
+            var selected = choice === btn;
+            choice.classList.toggle('active', selected);
+            choice.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        });
+        document.getElementById('qs-code').innerHTML = quickStarts[btn.dataset.install];
+        document.getElementById('copy-btn').textContent = 'Copy';
+    });
+});
+
+document.getElementById('copy-btn').addEventListener('click', function () {
+    var text = document.getElementById('qs-code').innerText;
+    var btn = document.getElementById('copy-btn');
+    var done = function () {
+        btn.textContent = 'Copied';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+    };
+    var fallback = function () {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); } catch (e) {}
+        document.body.removeChild(ta);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+        fallback();
+    }
+});
+</script>
+
+</body>
+</html>

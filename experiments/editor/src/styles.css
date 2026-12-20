@@ -1,0 +1,30 @@
+:root {
+  font-family: Inter, system-ui, sans-serif;
+  color: #202124;
+  background: #f7f7f5;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, textarea { font: inherit; }
+main { width: min(760px, calc(100% - 32px)); margin: 48px auto; }
+.eyebrow { color: #49654d; font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+h1 { margin-bottom: 8px; }
+.intro, .note { color: #5f6368; }
+.editor-panel { background: #fff; border: 1px solid #deded9; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px #00000008; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid #e8e8e3; }
+button { border: 0; border-radius: 6px; padding: 8px 12px; background: transparent; cursor: pointer; }
+button:hover { background: #f0f2ed; }
+button:focus-visible, textarea:focus-visible { outline: 3px solid #5585b5; outline-offset: 2px; }
+.mode { margin-left: auto; background: #edf3eb; }
+.ProseMirror { min-height: 260px; padding: 20px; outline: none; }
+.ProseMirror p { margin: 0 0 12px; }
+.ProseMirror table { border-collapse: collapse; }
+.ProseMirror td, .ProseMirror th { border: 1px solid #bdc2ba; padding: 6px 10px; }
+textarea { display: block; width: 100%; min-height: 300px; resize: vertical; border: 0; padding: 20px; line-height: 1.55; }
+.error { margin: 0; padding: 12px 16px; color: #8b2525; background: #fff0f0; }
+@media (max-width: 520px) {
+  main { margin: 24px auto; }
+  .mode { margin-left: 0; }
+  .ProseMirror { min-height: 220px; }
+}

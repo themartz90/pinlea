@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEv3pQYBSsCKlRktRSkJlT7Ecy0tqzuUTZsMWydEhX5NWqYronaxhEz9Pb7kpTvtP76FwaqXKPTp4yTnlOhDrdoQ==",
+  "name": "Pinlea Clipper",
+  "version": "0.1.0",
+  "description": "Explicitly save a page, selected text, and chosen images to your Pinlea server.",
+  "action": { "default_popup": "popup.html", "default_title": "Clip to Pinlea" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "icons": { "128": "icon-128.png" }
+}

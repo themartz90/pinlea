@@ -1,0 +1,28 @@
+{
+  "name": "openkeep",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=24.6.0 <25"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web \"pnpm --filter @openkeep/server dev\" \"pnpm --filter @openkeep/web dev\"",
+    "dev:local": "node scripts/local-dev.mjs",
+    "dev:local:stop": "node scripts/local-dev.mjs --stop",
+    "build": "pnpm -r build",
+    "lint": "eslint apps packages --max-warnings=0",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "generate:api": "pnpm --filter @openkeep/server generate:openapi && pnpm --filter @openkeep/contracts generate:client"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "concurrently": "10.0.7",
+    "eslint": "10.14.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2",
+    "vitest": "5.1.0"
+  }
+}
