@@ -1,0 +1,62 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6.3.0
+        with:
+          node-version: 24.14.0
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm generate:api
+      - run: git diff --exit-code
+      - run: pnpm build
+      - run: pnpm --filter @openkeep/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @openkeep/web test:browser
+      - run: pnpm --filter @openkeep/web test:browser:offline
+      - run: pnpm --filter @openkeep/web test:browser:clipper
+
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: compose.yaml:compose.build.yaml
+      POSTGRES_PASSWORD: synthetic-ci-password
+      PINLEA_TOKEN_SECRET: synthetic-ci-token-secret
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker compose -f compose.yaml config --quiet
+      - run: docker compose -f compose.yaml --profile processing config --quiet
+      - run: docker compose config --quiet
+      - run: python3 scripts/test-backup-inventory.py
+      - run: docker compose build app
+      - name: Check that the built app starts and connects to PostgreSQL
+        run: docker compose up -d --wait --wait-timeout 120 db app
+      - name: Verify non-root container user, licenses, and system ffmpeg
+        run: |
+          test "$(docker compose exec -T app id -u)" = "1000"
+          docker compose exec -T app test -f /app/LICENSE
+          docker compose exec -T app test -f /app/THIRD_PARTY_NOTICES.md
+          docker compose exec -T app ffprobe -version
+          docker compose exec -T app ffmpeg -version
+      - name: Back up and restore the disposable Compose project
+        env:
+          PINLEA_RESTORE_PROJECT: pinlea-ci-restored
+        run: |
+          scripts/backup.sh "$RUNNER_TEMP/pinlea-backup"
+          scripts/restore.sh "$RUNNER_TEMP/pinlea-backup"
+      - if: failure()
+        run: docker compose logs --tail=200 db app
+      - if: always()
+        run: |
+          docker compose -p pinlea-ci-restored down --volumes
+          docker compose down --volumes

@@ -1,0 +1,39 @@
+{
+  "name": "@openkeep/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "test:browser:offline": "pnpm build && playwright test --config playwright.offline.config.ts",
+    "test:browser:push": "OPENKEEP_REAL_PUSH=1 playwright test --config playwright.offline.config.ts -g \"real browser Web Push\"",
+    "test:browser:clipper": "pnpm --filter @openkeep/clipper build && playwright test --config playwright.clipper.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@openkeep/content": "workspace:*",
+    "@openkeep/contracts": "workspace:*",
+    "@tabler/icons-react": "3.51.0",
+    "@tiptap/react": "3.33.1",
+    "dexie": "4.4.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@openkeep/db": "workspace:*",
+    "@openkeep/processing": "workspace:*",
+    "@playwright/test": "1.65.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "fastify": "5.12.8",
+    "jsdom": "31.0.1",
+    "sharp": "0.35.5",
+    "tsx": "4.23.15",
+    "vite": "8.3.8"
+  }
+}

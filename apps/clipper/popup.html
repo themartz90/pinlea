@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Clip to Pinlea</title></head>
+<body>
+  <main>
+    <h1>Clip to Pinlea</h1>
+    <details><summary>Server and token</summary>
+      <label>Server address<input id="server" type="url" placeholder="https://notes.example.com" required></label>
+      <label>Personal API token<input id="token" type="password" autocomplete="off" required></label>
+      <p>Use a token with only notes:write and media:write. It stays in this extension’s local storage.</p>
+      <button id="save-settings" type="button">Save settings</button>
+    </details>
+    <label>Note title<input id="title" required></label>
+    <label>Text<textarea id="text" rows="7"></textarea></label>
+    <label>Page URL<input id="url" type="url"></label>
+    <fieldset id="images"><legend>Images to include</legend></fieldset>
+    <p id="pending-status"></p>
+    <p id="status" role="status"></p>
+    <div class="actions">
+      <button id="discard" type="button" hidden>Discard pending clip</button>
+      <button id="capture" type="button">Save to Pinlea</button>
+    </div>
+  </main>
+  <script type="module" src="/src/popup.ts"></script>
+</body>
+</html>

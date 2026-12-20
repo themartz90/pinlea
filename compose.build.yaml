@@ -1,0 +1,7 @@
+# Build Pinlea locally from source instead of pulling the prebuilt GHCR image:
+#   docker compose -f compose.yaml -f compose.build.yaml up --build -d
+services:
+  app:
+    build: .
+  processing:
+    build: .

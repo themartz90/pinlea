@@ -1,0 +1,76 @@
+services:
+  db:
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pinlea
+      POSTGRES_USER: pinlea
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pinlea", "-d", "pinlea"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    image: ghcr.io/themartz90/pinlea:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://pinlea:${POSTGRES_PASSWORD}@db:5432/pinlea
+      PINLEA_BASE_URL: ${PINLEA_BASE_URL:-http://localhost:8080}
+      PINLEA_TOKEN_SECRET: ${PINLEA_TOKEN_SECRET:?Set PINLEA_TOKEN_SECRET in .env}
+      PINLEA_COOKIE_SECURE: ${PINLEA_COOKIE_SECURE:-true}
+      PINLEA_TRUST_PROXY: ${PINLEA_TRUST_PROXY:-false}
+      PINLEA_MEDIA_QUOTA_BYTES: ${PINLEA_MEDIA_QUOTA_BYTES:-2147483648}
+      PINLEA_TRASH_RETENTION_DAYS: ${PINLEA_TRASH_RETENTION_DAYS:-7}
+      PINLEA_HISTORY_RETENTION_DAYS: ${PINLEA_HISTORY_RETENTION_DAYS:-30}
+      PINLEA_LOGIN_RATE_LIMIT: ${PINLEA_LOGIN_RATE_LIMIT:-5}
+      PINLEA_SESSION_DAYS: ${PINLEA_SESSION_DAYS:-30}
+      PINLEA_VAPID_PUBLIC_KEY: ${PINLEA_VAPID_PUBLIC_KEY:-}
+      PINLEA_VAPID_PRIVATE_KEY: ${PINLEA_VAPID_PRIVATE_KEY:-}
+      PINLEA_VAPID_SUBJECT: ${PINLEA_VAPID_SUBJECT:-mailto:admin@example.com}
+      PINLEA_PUSH_ALLOWED_HOSTS: ${PINLEA_PUSH_ALLOWED_HOSTS:-}
+    ports:
+      - "${PINLEA_PORT:-8080}:3000"
+    volumes:
+      - media_data:/app/media
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  processing:
+    init: true
+    image: ghcr.io/themartz90/pinlea:latest
+    profiles: ["processing"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://pinlea:${POSTGRES_PASSWORD}@db:5432/pinlea
+      PINLEA_MEDIA_ROOT: /app/media
+      PINLEA_MODEL_ROOT: /app/models
+      PINLEA_MODELS_OFFLINE: ${PINLEA_MODELS_OFFLINE:-false}
+      PINLEA_WHISPER_MODEL: ${PINLEA_WHISPER_MODEL:-Xenova/whisper-base}
+      PINLEA_WHISPER_REVISION: ${PINLEA_WHISPER_REVISION:-64da57285918e20ea79ea5c88eed7197933abaa8}
+    command: ["node", "apps/worker/dist/index.js"]
+    volumes:
+      - media_data:/app/media:ro
+      - processing_models:/app/models
+    cpus: 2
+    mem_limit: 2g
+
+volumes:
+  postgres_data:
+  media_data:
+  processing_models:
