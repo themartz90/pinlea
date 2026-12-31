@@ -25,6 +25,8 @@ test('creates, uses, and revokes a scoped personal API token', async ({ page, re
   page.once('dialog', (dialog) => void dialog.accept())
   await page.getByRole('button', { name: 'Revoke Pinlea Clipper' }).click()
   await expect(page.getByRole('status')).toContainText('Token revoked')
+  await expect(page.getByLabel('One-time token')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Create token' })).toBeEnabled()
   const rejected = await request.post('/api/v1/notes', {
     headers: { authorization: `Bearer ${secret}`, 'idempotency-key': crypto.randomUUID() },
     data: { type: 'text', title: 'Must not be created', content: { format: 'markdown', value: '' } }

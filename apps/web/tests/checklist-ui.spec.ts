@@ -119,8 +119,8 @@ async function signIn(page: Page) {
 }
 
 async function itemValues(page: Page) {
-  return page.locator('.checklist-editor .checklist-edit-row input:not([type="checkbox"])').evaluateAll((inputs) =>
-    inputs.map((input) => (input as HTMLInputElement).value))
+  return page.locator('.checklist-editor .checklist-edit-row textarea').evaluateAll((inputs) =>
+    inputs.map((input) => (input as HTMLTextAreaElement).value))
 }
 
 test('moves, nests, inserts, and reorders checklist items with persisted settings', async ({ page }) => {
@@ -132,7 +132,7 @@ test('moves, nests, inserts, and reorders checklist items with persisted setting
   await page.getByRole('button', { name: 'Close capture' }).click()
   await expect(page.locator('.sync-status')).toHaveText('Synced')
   await openPopover(page, 'View options')
-  await openPopover(page, 'Checklist settings')
+  await expect(page.getByRole('heading', { name: 'Checklist settings' })).toBeVisible()
   await page.getByLabel('New items').selectOption('after-current')
   await page.locator('.note-card').filter({ hasText: 'Advanced checklist' }).locator('.note-open').click()
 

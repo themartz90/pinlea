@@ -57,7 +57,7 @@ test('restores history, exports, previews, imports, and shows progress', async (
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByLabel('ZIP archive').setInputFiles({ name: 'openkeep.zip', mimeType: 'application/zip', buffer: archive })
   await page.getByRole('button', { name: 'Preview import' }).click()
-  await expect(page.locator('.import-preview')).toContainText('1 notes to import')
+  await expect(page.locator('.import-preview')).toContainText('1 note to import')
   await page.getByRole('button', { name: 'Apply import' }).click()
   await expect(page.locator('.import-progress')).toContainText('succeeded: 1/1', { timeout: 15000 })
   await expect(page.locator('.import-progress')).toContainText('Original title: imported')

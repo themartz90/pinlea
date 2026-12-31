@@ -23,7 +23,9 @@ for (const mode of ['light', 'dark'] as const) test(`recovers an uncertain impor
   await navigateTo(page, 'Settings')
   await page.getByLabel('ZIP archive').setInputFiles({ name: 'synthetic.zip', mimeType: 'application/zip', buffer: archive })
   await page.getByRole('button', { name: 'Preview import' }).click()
-  await expect(page.locator('.import-preview')).toContainText('1 notes to import')
+  await expect(page.locator('.import-preview')).toContainText('1 note to import')
+  await page.getByText('Preview note titles').click()
+  await expect(page.locator('.import-preview li')).toHaveText('Uncertain import source')
   let loseResponse = true
   await page.route(/\/api\/v1\/imports\?/, async (route) => {
     if (!loseResponse) { await route.continue(); return }

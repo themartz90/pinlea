@@ -1,5 +1,5 @@
 import { Type, type Static } from '@sinclair/typebox'
-import { Value } from '@sinclair/typebox/value'
+import { Value, ValueErrorType } from '@sinclair/typebox/value'
 export { singlePreviewUrl } from './link-preview'
 export { archiveLimits } from './archive-limits'
 export { compareManual, manualMove } from './order'
@@ -814,6 +814,11 @@ export type Session = Static<typeof SessionSchema>
 export type PersonalToken = Static<typeof TokenSchema>
 export type Problem = Static<typeof ProblemSchema>
 
+export function exceedsTitleLimit(title: string, limit = routeSchemas.createNote.body.properties.title.maxLength!) {
+  if (title.length <= limit) return false
+  return title.length > 2 * limit || Array.from(title).length > limit
+}
+
 export function validateNoteMutation(kind: 'create' | 'update' | 'convert', input: unknown) {
   if (kind === 'create' && input && typeof input === 'object' && 'id' in input && input.id !== undefined
     && (typeof input.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.id))) {
@@ -822,6 +827,11 @@ export function validateNoteMutation(kind: 'create' | 'update' | 'convert', inpu
   const schema = kind === 'create' ? Type.Omit(routeSchemas.createNote.body, ['id']) : kind === 'convert' ? routeSchemas.convertNote.body : routeSchemas.updateNote.body
   const value = kind === 'create' && input && typeof input === 'object'
     ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'id')) : input
-  const error = Value.Errors(schema, value).First()
-  if (error) throw new Error(`Cannot save ${error.path || 'note'}: ${error.message}`)
+  for (const error of Value.Errors(schema, value)) {
+    // TypeBox counts UTF-16 units. The API and importer count code points in
+    // titles. Check this one constraint again and still validate every other field.
+    if (error.type === ValueErrorType.StringMaxLength && (error.path === '/title' || error.path === '/metadata/title')
+      && typeof error.value === 'string' && !exceedsTitleLimit(error.value, error.schema.maxLength)) continue
+    throw new Error(`Cannot save ${error.path || 'note'}: ${error.message}`)
+  }
 }

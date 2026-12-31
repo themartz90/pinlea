@@ -256,7 +256,7 @@ test('board and editor retain the same checklist subtree order after checking an
   await expect.poll(() => card.locator('.card-checklist label span').allTextContents()).toEqual(['Other', 'Other child', 'Child', 'Parent'])
   await expect(card.locator('.card-checklist .nested span')).toHaveText(['Other child', 'Child'])
   await card.locator('.note-open').click()
-  const values = () => page.locator('.checklist-edit-row input:not([type="checkbox"])').evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value))
+  const values = () => page.locator('.checklist-edit-row textarea').evaluateAll((inputs) => inputs.map((input) => (input as HTMLTextAreaElement).value))
   await expect.poll(values).toEqual(['Other', 'Other child', 'Child', 'Parent'])
   await page.getByRole('dialog').getByRole('checkbox', { name: 'Check Other', exact: true }).check()
   await expect.poll(values).toEqual(['Child', 'Other child', 'Parent', 'Other'])

@@ -219,6 +219,10 @@ test('round 5 ordinary checklist recovery stays a checklist when copied', async 
   await page.getByRole('button', { name: 'Review preserved edit: Recovered checklist copy', exact: true }).click()
   await expect(page.getByLabel('Item 1', { exact: true })).toHaveValue('Recovered checklist task')
   await expect(page.getByLabel('Markdown source editor')).toHaveCount(0)
+  await openPopover(page, 'More note actions')
+  await expect(page.getByRole('button', { name: 'Convert to text' })).toBeDisabled()
+  await expect(page.getByText('Save a copy to convert the recovered checklist to text.')).toBeVisible()
+  await page.keyboard.press('Escape')
   const created = page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/notes')
   await page.getByRole('button', { name: 'Save recovery as a copy', exact: true }).click()
   const response = await created

@@ -1,4 +1,4 @@
-import { manualMove, validateNoteMutation, type Label, type Note, type NoteResponse } from '@openkeep/contracts'
+import { exceedsTitleLimit, manualMove, validateNoteMutation, type Label, type Note, type NoteResponse } from '@openkeep/contracts'
 import {
   checklistToDocument,
   contentToPlainText,
@@ -89,7 +89,7 @@ export function conflictCopyInput(local: Note): CreateNoteInput {
   const attachmentIds = [...new Set([...local.attachmentIds, ...(local.drawing?.backgroundAttachmentId ? [local.drawing.backgroundAttachmentId] : [])])]
   return {
     type: local.type,
-    title: local.title.length + suffix.length <= 1000 ? `${local.title}${suffix}` : local.title,
+    title: exceedsTitleLimit(local.title + suffix) ? local.title : local.title + suffix,
     ...(local.type === 'text'
       ? { content: { format: 'json' as const, value: local.document! } }
       : { checklist: local.checklist! }),
@@ -131,6 +131,7 @@ export class SyncManager {
   private automaticFirstAt = 0
   private automaticDeadlines = new Map<number, number>()
   private generation = 0
+  private lastPending = 0
   private bootstrapSequence = 0
   private bootstrapRunning: { generation: number; promise: Promise<void> } | null = null
   private clockAnchor: { serverTime: number; monotonicTime: number } | null = null
@@ -146,24 +147,13 @@ export class SyncManager {
     let accountId: string | undefined
     try { accountId = JSON.parse(event.newValue ?? 'null')?.id } catch { /* Invalid identity is treated as signed out. */ }
     if (accountId === this.db.accountId) return
-    this.binding.active = false
-    void this.stop(false)
+    this.runInBackground(this.stop(false))
     void this.status('auth-required', 'The account changed in another tab. Pending work remains here for the original account.')
   }
   private readonly offlineHandler = () => {
     void this.status('offline', 'Working offline. Changes are saved on this device.')
   }
-  private readonly onlineHandler = () => {
-    const generation = this.generation
-    void this.catchUp(generation).then(() => {
-      if (this.generation !== generation) return
-      return this.flush()
-    }).then(() => {
-      if (this.generation !== generation) return
-      this.connectEvents(generation)
-      this.startPolling()
-    }).catch((error) => this.handleUnexpected(error))
-  }
+  private readonly onlineHandler = () => this.retry(true)
 
   private readonly syncOptionsProvider = async (): Promise<SyncOptions> => {
     const meta = await this.db.meta.get('sync')
@@ -173,6 +163,7 @@ export class SyncManager {
   constructor(public readonly db: AccountDatabase) { this.binding = { accountId: db.accountId, active: true } }
 
   async start() {
+    this.stopUpdates()
     const generation = ++this.generation
     this.binding.active = true
     bindAccount(this.binding)
@@ -180,30 +171,34 @@ export class SyncManager {
     setSyncOptionsProvider(this.syncOptionsProvider)
     window.addEventListener('online', this.onlineHandler)
     window.addEventListener('offline', this.offlineHandler)
-    this.startPolling()
-    try {
-      if ((await this.db.meta.get('sync'))?.initialized) await this.catchUp(generation)
-      else await this.bootstrap(generation)
-    }
-    catch (error) { if (this.generation === generation) throw error; return }
-    if (this.generation !== generation) return
-    await this.flush()
-    if (this.generation !== generation) return
-    this.connectEvents(generation)
+    this.timer = setInterval(() => {
+      if (this.generation === generation) this.retry()
+    }, 5000)
+    await this.synchronize(generation)
   }
 
-  private startPolling() {
-    if (this.timer) return
-    const generation = this.generation
-    this.timer = setInterval(() => {
+  // A retry belongs to the existing session. Only mounting the board may
+  // bind an account and install a new polling loop.
+  retry(reconnect = false) {
+    if (this.binding.active) this.runInBackground(this.synchronize(this.generation, reconnect))
+  }
+
+  private async synchronize(generation: number, reconnect = false) {
+    try {
+      await this.catchUp(generation)
       if (this.generation !== generation) return
-      void this.catchUp(generation).then(() => {
-        if (this.generation !== generation) return
-        return this.flush()
-      }).then(() => {
-        if (this.generation === generation && !this.events) this.connectEvents(generation)
-      }).catch((error) => this.handleUnexpected(error))
-    }, 5000)
+      await this.flush()
+      if (this.generation === generation && (reconnect || !this.events)) this.connectEvents(generation)
+    } catch (error) {
+      if (this.generation === generation) throw error
+    }
+  }
+
+  private stopUpdates() {
+    this.events?.close()
+    this.events = null
+    if (this.timer !== null) clearInterval(this.timer)
+    this.timer = null
   }
 
   async stop(clearBinding = true) {
@@ -214,22 +209,28 @@ export class SyncManager {
     clearSyncOptionsProvider(this.syncOptionsProvider)
     window.removeEventListener('online', this.onlineHandler)
     window.removeEventListener('offline', this.offlineHandler)
-    this.events?.close()
-    this.events = null
-    if (this.timer) clearInterval(this.timer)
-    this.timer = null
+    this.stopUpdates()
     if (this.automaticFlush) clearTimeout(this.automaticFlush)
     this.automaticFlush = null
     await this.flushing
   }
 
   async status(kind: SyncState['kind'], message?: string) {
-    const pending = await this.db.outbox.count()
-    if (kind === 'synced' && pending) kind = 'saved'
-    if (kind === 'synced' && await this.db.conflicts.count()) {
+    const generation = this.generation
+    let pending = this.lastPending
+    try {
+      pending = await this.db.outbox.count()
+      if (kind === 'synced' && pending) kind = 'saved'
+      if (kind === 'synced' && await this.db.conflicts.count()) {
+        kind = 'error'
+        message = 'Review the preserved conflicts. Their local versions have not been committed to the server.'
+      }
+    } catch {
       kind = 'error'
-      message = 'Review the preserved conflicts. Their local versions have not been committed to the server.'
+      message = 'Pinlea couldn’t read the sync queue on this device. Retry before making more changes.'
     }
+    if (this.generation !== generation) return
+    this.lastPending = pending
     if (!this.binding.active) {
       kind = 'auth-required'
       message = 'The account changed in another tab. Pending work remains here for the original account.'
@@ -284,22 +285,35 @@ export class SyncManager {
     }
     return Math.max(0, target - elapsed)
   }
+  private runInBackground(work: Promise<void>) {
+    const generation = this.generation
+    void work.catch(error => {
+      if (this.generation === generation && this.binding.active) this.handleUnexpected(error)
+    })
+  }
+
   private scheduleAutomaticFlush(deadline: number) {
     if (this.automaticFlush) clearTimeout(this.automaticFlush)
     this.automaticFlush = setTimeout(() => {
       this.automaticFlush = null; this.automaticFirstAt = 0
       const running = this.flushing
-      if (running) void running.then(() => this.flush())
-      else void this.flush()
+      this.runInBackground(running ? running.then(() => this.flush()) : this.flush())
     }, this.automaticDelay(deadline))
   }
 
-  async ownEditingBase(note: Note): Promise<LocalNote> {
+  private async matchesOwnWrite(original: LocalNote, current: LocalNote, epoch: LocalNote['localEpoch']) {
+    if (!original.localWriteId || current.localWriteId !== original.localWriteId || !sameEditingBase(current, original)) return false
+    // A create made before the first bootstrap can learn its epoch while a
+    // follow-up draft is being saved. Only the original lineage can supply it.
+    if (original.localEpoch === undefined && original.revision === 0 && current.revision > 0) {
+      return (epoch === undefined || epoch === 1) && current.localEpoch === 1 && (await this.db.meta.get('sync'))?.epoch === 1
+    }
+    return String(current.localEpoch) === String(epoch)
+  }
+
+  async ownEditingBase(note: LocalNote): Promise<LocalNote> {
     const current = await this.db.notes.get(note.id)
-    const original = note as LocalNote
-    if (current && original.localWriteId && current.localWriteId === original.localWriteId && sameEditingBase(current, original)
-      && (String(current.localEpoch) === String(original.localEpoch) || (original.localEpoch === undefined && original.revision === 0))) return current
-    return original
+    return current && await this.matchesOwnWrite(note, current, note.localEpoch) ? current : note
   }
 
   async capture(input: CreateNoteInput, operationId: string, conflictSourceId?: string, draft?: DraftReceipt, requireRecoveryDraft = false, automatic = false) {
@@ -358,7 +372,7 @@ export class SyncManager {
       await consumeDraft(this.db, draft)
     })
     await this.status('saved')
-    if (automatic) this.scheduleAutomaticFlush(automaticUntil!); else void this.flush()
+    if (automatic) this.scheduleAutomaticFlush(automaticUntil!); else this.runInBackground(this.flush())
     return note
   }
 
@@ -398,13 +412,14 @@ export class SyncManager {
     const committed = await this.db.transaction('rw', [this.db.notes, this.db.summaries, this.db.outbox, this.db.drafts, this.db.meta, this.db.remoteNotes], async () => {
       const storedDraft = draft ? await this.db.drafts.get(draft.key) : undefined
       const ownedDraft = storedDraft?.token === draft?.token ? storedDraft : undefined
-      const epoch = ownedDraft ? ownedDraft.epoch : draft ? draft.epoch : (note as LocalNote).localEpoch ?? (await this.db.meta.get('sync'))?.epoch
+      const authoredEpoch = ownedDraft ? ownedDraft.epoch : draft ? draft.epoch : (note as LocalNote).localEpoch
       const current = await this.db.notes.get(note.id)
       const operations = await this.db.outbox.where('noteId').equals(note.id).sortBy('queueOrder')
       const tail = operations.at(-1)
       const head = operations[0]
-      const ownAcknowledgement = current && (note as LocalNote).localWriteId && current.localWriteId === (note as LocalNote).localWriteId
-        && String(current.localEpoch) === String(epoch) && sameEditingBase(current, note)
+      const ownAcknowledgement = current && await this.matchesOwnWrite(note, current, authoredEpoch)
+      const epoch = authoredEpoch ?? (ownAcknowledgement ? current.localEpoch : undefined)
+        ?? (draft ? undefined : (await this.db.meta.get('sync'))?.epoch)
       const sameBase = current && sameEditingBase(current, note) && (current.revision === note.revision || ownAcknowledgement)
         && (!current.localWriteId || current.localWriteId === (note as LocalNote).localWriteId)
       const replacesConversion = head?.status === 'rejected' && head.kind === 'convert' && kind === 'convert'
@@ -486,7 +501,7 @@ export class SyncManager {
     })
     if (!committed) throw new Error('Another edit or restore changed this note’s base. This independent draft is preserved on this device. Recover it after the pending edit syncs.')
     await this.status('saved')
-    if (automatic) this.scheduleAutomaticFlush(automaticUntil!); else void this.flush()
+    if (automatic) this.scheduleAutomaticFlush(automaticUntil!); else this.runInBackground(this.flush())
   }
 
   async convert(note: Note, source: string, operationId: string, draft?: DraftReceipt, metadata: Record<string, unknown> = {}) {
@@ -787,29 +802,34 @@ export class SyncManager {
     if (this.generation === generation) await this.status('synced')
   }
 
-  async flush(): Promise<void> {
+  captureClosed(note: LocalNote) {
+    if (this.binding.active && note.localWriteId) this.runInBackground(this.flush(note.localWriteId))
+  }
+
+  async flush(closedWrite?: string): Promise<void> {
     const generation = this.generation
     if (this.flushing) {
       await this.flushing
+      if (closedWrite && this.generation === generation && this.binding.active) await this.flush(closedWrite)
       return
     }
-    this.flushing = this.flushWithLock(generation).finally(() => { this.flushing = null })
+    this.flushing = this.flushWithLock(generation, closedWrite).finally(() => { this.flushing = null })
     return this.flushing
   }
 
-  private async flushWithLock(generation: number) {
+  private async flushWithLock(generation: number, closedWrite?: string) {
     if (!this.binding.active) return
     if (this.generation !== generation) return
     if (navigator.locks) {
       await navigator.locks.request(`openkeep-sync-${this.db.accountId}`, { ifAvailable: true }, async (lock) => {
-        if (lock && this.generation === generation) await this.flushInternal(generation)
+        if (lock && this.generation === generation) await this.flushInternal(generation, closedWrite)
       })
     } else if (this.generation === generation) {
-      await this.flushInternal(generation)
+      await this.flushInternal(generation, closedWrite)
     }
   }
 
-  private async flushInternal(generation: number) {
+  private async flushInternal(generation: number, closedWrite?: string) {
     if (!navigator.onLine) return
     let meta = await this.db.meta.get('sync')
     if (!meta || this.generation !== generation) return
@@ -824,7 +844,9 @@ export class SyncManager {
           return null
         }
         if (next.epoch !== undefined && String(next.epoch) !== String(meta!.epoch)) return next
-        if (!next.dispatched && next.automaticUntil && this.automaticDelay(next.automaticUntil) > 0) {
+        // Closing a capture ends the typing delay for that exact write. A later
+        // change to the same note has its own ID and keeps its normal deadline.
+        if (!next.dispatched && next.operationId !== closedWrite && next.automaticUntil && this.automaticDelay(next.automaticUntil) > 0) {
           blocked.add(next.noteId)
           this.scheduleAutomaticFlush(next.automaticUntil)
           return null
@@ -1186,7 +1208,7 @@ export class SyncManager {
       })
     })
     await this.status('saved')
-    void this.flush()
+    this.runInBackground(this.flush())
   }
 
   async createLabel(name: string, intentEpoch?: number | string) {
@@ -1293,29 +1315,38 @@ export class SyncManager {
   private connectEvents(generation = this.generation) {
     if (this.generation !== generation) return
     const metaReady = this.db.meta.get('sync')
-    void metaReady.then((meta) => {
+    this.runInBackground(metaReady.then((meta) => {
       if (!meta || this.generation !== generation) return
       this.events?.close()
-      this.events = new EventSource(`/api/v1/sync/events?epoch=${meta.epoch}&after=${meta.cursor}&accountId=${encodeURIComponent(this.db.accountId)}`)
-      this.events.addEventListener('change', () => {
-        if (this.generation === generation) void this.catchUp(generation).catch((error) => this.handleUnexpected(error))
+      const events = new EventSource(`/api/v1/sync/events?epoch=${meta.epoch}&after=${meta.cursor}&accountId=${encodeURIComponent(this.db.accountId)}`)
+      this.events = events
+      const current = () => this.generation === generation && this.events === events
+      events.addEventListener('change', () => {
+        if (current()) this.runInBackground(this.catchUp(generation))
       })
-      this.events.addEventListener('sync-error', (event) => {
-        if (this.generation !== generation) return
+      events.addEventListener('sync-error', (event) => {
+        if (!current()) return
+        // Polling reopens a missing stream after replay succeeds. A closed
+        // EventSource left in this.events would prevent that reconnection.
+        events.close()
+        this.events = null
         const code = JSON.parse((event as MessageEvent).data).code
-        if (code === 'STALE_EPOCH' || code === 'RESYNC_REQUIRED') void this.bootstrap(generation)
+        if (code === 'STALE_EPOCH' || code === 'RESYNC_REQUIRED') this.runInBackground(this.bootstrap(generation))
         if (code === 'AUTHENTICATION_REQUIRED') void this.status('auth-required', 'Log in again to sync. Pending edits remain on this device.')
-        this.events?.close()
       })
-      this.events.onerror = () => {
-        if (this.generation === generation) void this.status(navigator.onLine ? 'error' : 'offline', 'Live updates are reconnecting. Replay remains available.')
+      events.onerror = () => {
+        if (!current()) return
+        if (events.readyState === EventSource.CLOSED) this.events = null
+        void this.status(navigator.onLine ? 'error' : 'offline', 'Live updates are reconnecting. Replay remains available.')
       }
-    })
+    }))
   }
 
   private handleUnexpected(error: unknown) {
     if (error instanceof ApiError && (error.status === 401 || error.code === 'ACCOUNT_CHANGED')) {
       void this.status('auth-required', 'Log in again to sync. Pending edits remain on this device.')
+    } else if (error instanceof Error && error.name === 'QuotaExceededError') {
+      void this.status('error', 'Pinlea ran out of browser storage. Free up space on this device and retry sync.')
     } else {
       void this.status(navigator.onLine ? 'error' : 'offline', 'Sync will retry. Pending edits remain on this device.')
     }

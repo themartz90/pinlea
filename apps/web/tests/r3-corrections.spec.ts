@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { AccountDatabase } from '../src/local'
+import type * as Local from '../src/local'
+import type * as Summaries from '../src/summaries'
 import type { SyncManager } from '../src/sync'
 import type { Note } from '@openkeep/contracts'
 import type { ContentDocument } from '@openkeep/content'
 
 declare global {
-  interface Window { r3: { db: AccountDatabase; manager: SyncManager; note: Note } }
+  interface Window { r3: { db: Local.AccountDatabase; manager: SyncManager; note: Note } }
 }
 
 async function harness(page: Page) {
@@ -29,6 +30,100 @@ async function harness(page: Page) {
   })
 }
 
+test('a live board notices changes on either side of a full page of pinned notes', async ({ page }) => {
+  await harness(page)
+  await page.evaluate(async () => {
+    const localPath = '/src/local.ts'
+    const path = '/src/summaries.ts'
+    const { AccountDatabase }: typeof Local = await import(localPath)
+    const { querySummaries }: typeof Summaries = await import(path)
+    const { db, note } = window.r3
+    await db.transaction('rw', [db.notes, db.summaries], () => db.notes.bulkPut([
+      { ...note, id: 'first', title: 'First', rank: 2, pinned: true },
+      { ...note, id: 'second', title: 'Second', rank: 3, pinned: true }
+    ]))
+    const subscription = AccountDatabase.liveQuery(() => querySummaries(db, { sort: 'manual' }, 1))
+      .subscribe(({ notes, hasMore }) => { document.body.textContent = `${notes[0]?.title} / ${hasMore ? 'more' : 'end'}` })
+    window.addEventListener('pagehide', () => subscription.unsubscribe(), { once: true })
+  })
+  const setArchived = (id: string, archived = true) => page.evaluate(async ({ id, archived }) => {
+    const { db, note } = window.r3
+    await db.transaction('rw', [db.notes, db.summaries], () => db.notes.update(id === 'base' ? note.id : id, { archived }))
+  }, { id, archived })
+  const board = page.locator('body')
+  await expect(board).toHaveText('First / more')
+  await setArchived('first')
+  await expect(board).toHaveText('Second / more')
+  await setArchived('base')
+  await expect(board).toHaveText('Second / end')
+  await setArchived('base', false)
+  await expect(board).toHaveText('Second / more')
+  await setArchived('second')
+  await expect(board).toHaveText('Base / end')
+})
+
+test('reads the board in batches and paginates across the pinned boundary', async ({ page }) => {
+  await harness(page)
+  const result = await page.evaluate(async () => {
+    const path = '/src/summaries.ts'
+    const { querySummaries }: typeof Summaries = await import(path)
+    const { db, note } = window.r3
+    await db.transaction('rw', [db.notes, db.summaries], () => db.notes.bulkPut([1, 2, 3, 4].map(rank => ({
+      ...note, id: crypto.randomUUID(), rank, pinned: true, title: `Pinned ${rank}`,
+      hasReminder: rank === 2, plainText: rank === 3 ? 'https://example.test/' : 'Text'
+    }))))
+    const read = async (limit: number, filters = {}) => {
+      const { notes, hasMore } = await querySummaries(db, { sort: 'manual', ...filters }, limit)
+      return { titles: notes.map(row => row.title), hasMore }
+    }
+    // Per-row cursor callbacks keep a read transaction open and block the next save.
+    const open = IDBIndex.prototype.openCursor
+    let cursors = 0
+    IDBIndex.prototype.openCursor = function (...args) {
+      if (this.objectStore.name === 'summaries') cursors++
+      return open.apply(this, args)
+    }
+    try {
+      const first = await read(3)
+      const boundary = await read(4)
+      const all = await read(5)
+      const filtered = await read(3, { reminder: false, url: false })
+      return { first, boundary, all, filtered, cursors }
+    } finally { IDBIndex.prototype.openCursor = open }
+  })
+  const pinned = ['Pinned 1', 'Pinned 2', 'Pinned 3', 'Pinned 4']
+  expect(result.first).toEqual({ titles: pinned.slice(0, 3), hasMore: true })
+  expect(result.boundary).toEqual({ titles: pinned, hasMore: true })
+  expect(result.all).toEqual({ titles: [...pinned, 'Base'], hasMore: false })
+  expect(result.filtered).toEqual({ titles: ['Pinned 1', 'Pinned 4', 'Base'], hasMore: false })
+  expect(result.cursors).toBe(0)
+})
+
+test('sparse filters cross batches without losing tied ranks and dates in any sort order', async ({ page }) => {
+  await harness(page)
+  const pages = await page.evaluate(async () => {
+    const path = '/src/summaries.ts'
+    const { querySummaries, summarize }: typeof Summaries = await import(path)
+    const { db, note } = window.r3
+    await db.summaries.bulkPut(Array.from({ length: 1100 }, (_, index) => summarize({
+      ...note, id: String(index).padStart(4, '0'), title: `Row ${index}`, pinned: index < 1060,
+      color: [3, 517, 1059, 1080].includes(index) ? 'mint' : 'neutral'
+    })))
+    const results = []
+    for (const sort of ['manual', 'created', 'modified'] as const) {
+      for (const limit of [2, 4]) {
+        const { notes, hasMore } = await querySummaries(db, { color: 'mint', sort, q: 'Base' }, limit)
+        results.push({ titles: notes.map(row => row.title), hasMore })
+      }
+    }
+    return results
+  })
+  expect(pages).toEqual(Array(3).fill([
+    { titles: ['Row 3', 'Row 517'], hasMore: true },
+    { titles: ['Row 3', 'Row 517', 'Row 1059', 'Row 1080'], hasMore: false }
+  ]).flat())
+})
+
 for (const mismatch of ['restored account', 'legacy restored epoch', 'different local writer'] as const) {
   test(`preserves an independent edit to a pre-bootstrap capture: ${mismatch}`, async ({ page }) => {
     await harness(page)
@@ -50,6 +145,76 @@ for (const mismatch of ['restored account', 'legacy restored epoch', 'different 
     expect(result.queue).toEqual([result.original])
     expect(result.current).toBe('Initial capture')
     expect(result.preserved).toEqual(['Independent edit'])
+  })
+}
+
+test('a closed capture does not force another note out of its typing delay', async ({ page }) => {
+  await page.clock.install()
+  await harness(page)
+  await page.clock.pauseAt(new Date(Date.now() + 30_000))
+  const state = await page.evaluate(async () => {
+    const { db, manager } = window.r3
+    const active = await manager.capture({ type: 'text', title: 'Typing' }, crypto.randomUUID(), undefined, undefined, false, true)
+    const closed = await manager.capture({ type: 'text', title: 'Done' }, crypto.randomUUID(), undefined, undefined, false, true)
+    const sent: string[] = []
+    window.fetch = async (_, options) => {
+      const { title } = JSON.parse(String(options?.body))
+      sent.push(title)
+      return new Response(JSON.stringify({ ...(title === 'Done' ? closed : active), revision: 1, epoch: 1, cursor: 2 }), { headers: { 'openkeep-account-id': db.accountId } })
+    }
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true })
+    await manager.flush(closed.localWriteId)
+    const pending = await db.outbox.toArray()
+    await manager.stop()
+    return { sent, pending: pending.length, stillTyping: pending[0]?.operationId === active.localWriteId && !pending[0]?.dispatched }
+  })
+  expect(state).toEqual({ sent: ['Done'], pending: 1, stillTyping: true })
+})
+
+test('uses the first capture receipt that arrives after journaling an edit but before queueing it', async ({ page }) => {
+  await harness(page)
+  const result = await page.evaluate(async () => {
+    const { db, manager } = window.r3
+    await db.meta.delete('sync')
+    const capture = await manager.capture({ type: 'text', title: 'First capture' }, crypto.randomUUID())
+    const receipt = { key: 'automatic:first', token: crypto.randomUUID(), epoch: capture.localEpoch }
+    const input = { attachmentIds: ['uploaded-image'] }
+    await db.drafts.put({ ...receipt, accountId: db.accountId, noteId: capture.id, baseNote: capture, values: input, updatedAt: capture.updatedAt })
+    await db.meta.put({ key: 'sync', accountId: db.accountId, epoch: 1, cursor: 0, initialized: true })
+    window.fetch = async () => new Response(JSON.stringify({ ...capture, revision: 1, epoch: 1, cursor: 1 }), { headers: { 'openkeep-account-id': db.accountId } })
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true })
+    await manager.flush()
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+    const saved = await manager.save(capture, input, crypto.randomUUID(), receipt)
+    return { epoch: saved.localEpoch, queue: await db.outbox.toArray(), drafts: await db.drafts.count() }
+  })
+  expect(result.epoch).toBe(1)
+  expect(result.queue).toHaveLength(1)
+  expect(result.queue[0]).toMatchObject({ kind: 'update', epoch: 1, baseRevision: 1, payload: { attachmentIds: ['uploaded-image'] } })
+  expect(result.drafts).toBe(0)
+})
+
+for (const mismatch of ['restored account', 'legacy restore', 'restored draft', 'stale local receipt', 'different writer', 'different content'] as const) {
+  test(`a pre-bootstrap receipt cannot adopt a changed base: ${mismatch}`, async ({ page }) => {
+    await harness(page)
+    const result = await page.evaluate(async mismatch => {
+      const { db, manager } = window.r3
+      await db.meta.delete('sync')
+      const capture = await manager.capture({ type: 'text', title: 'First capture' }, crypto.randomUUID())
+      const epoch = mismatch === 'legacy restore' ? 2 : ['restored account', 'restored draft', 'stale local receipt'].includes(mismatch) ? crypto.randomUUID() : 1
+      await db.meta.put({ key: 'sync', accountId: db.accountId, epoch, cursor: 1, initialized: true })
+      await db.outbox.clear()
+      await db.transaction('rw', [db.notes, db.summaries], () => db.notes.put({ ...capture, revision: 1, localEpoch: mismatch === 'stale local receipt' ? 1 : epoch,
+        localWriteId: mismatch === 'different writer' ? crypto.randomUUID() : capture.localWriteId,
+        title: mismatch === 'different content' ? 'Other' : capture.title }))
+      const base = await manager.ownEditingBase(capture)
+      const receipt = mismatch === 'restored draft' ? { key: 'automatic:first', token: crypto.randomUUID(), epoch } : undefined
+      if (receipt) await db.drafts.put({ ...receipt, accountId: db.accountId, noteId: capture.id, baseNote: capture, values: { title: 'My next edit' }, updatedAt: capture.updatedAt })
+      let blocked = false
+      try { await manager.save(base, { title: 'My next edit' }, crypto.randomUUID(), receipt) } catch { blocked = true }
+      return { revision: base.revision, blocked, queued: await db.outbox.count(), drafts: await db.drafts.count() }
+    }, mismatch)
+    expect(result).toEqual({ revision: 0, blocked: true, queued: 0, drafts: 1 })
   })
 }
 
@@ -170,7 +335,7 @@ for (const scenario of ['lost-create-ack', 'rejected-head', 'uncertain-update'] 
       if (!create) await legacy.table('remoteNotes').put(note)
       await legacy.table('meta').put({ key: 'sync', accountId, epoch: 1, cursor: 1, initialized: true })
       await legacy.table('outbox').bulkPut([head, follower]); legacy.close()
-      const db: AccountDatabase = new AccountDatabase(accountId); await db.open(); const manager: SyncManager = new SyncManager(db)
+      const db: Local.AccountDatabase = new AccountDatabase(accountId); await db.open(); const manager: SyncManager = new SyncManager(db)
       const migrated = await db.outbox.orderBy('queueOrder').toArray()
       const drafts = await db.drafts.toArray()
       const sent: Array<{ method: string; revision: string | null; key: string | null; body: string }> = []

@@ -62,6 +62,8 @@ describe('conflict recovery', () => {
       labelIds: ['label-1'], attachmentIds: ['image-1', 'preview-1'], audioAttachmentId: 'audio-1',
       drawing: local.drawing
     })
+    local.title = '📌'.repeat(980)
+    expect(conflictCopyInput(local).title).toBe(local.title + ' (conflict copy)')
     local.title = 'x'.repeat(1000)
     local.attachmentIds = ['preview-1']
     expect(conflictCopyInput(local).title).toBe(local.title)

@@ -3,6 +3,7 @@ import { contentToPlainText, markdownToContent, type ContentDocument, type Check
 import type { Note } from '@openkeep/contracts'
 import type { CreateNoteInput } from './api'
 import type { AccountDatabase, DraftReceipt, LocalDraft, LocalNote } from './local'
+import { checklistHint, checklistLimit, exceedsTitleLimit, itemTextLimit, titleHint } from './noteLimits'
 
 export type AutomaticValues = {
   type: 'text' | 'checklist'; title: string; sourceMode: boolean; sourceDraft: string; richDocument: ContentDocument
@@ -20,6 +21,12 @@ export function drawingSource(value: DrawingDocument | null) {
   return value ? JSON.stringify({ version: value.version, width: value.width, height: value.height, backgroundAttachmentId: value.backgroundAttachmentId, strokes: value.strokes }) : ''
 }
 export function automaticInput(values: AutomaticValues, base: Note | null) {
+  // The full draft is already on this device. Leave it intact for correction.
+  if (exceedsTitleLimit(values.title)) throw new Error(titleHint)
+  if (values.type === 'checklist') {
+    if (values.items.length > checklistLimit) throw new Error(checklistHint)
+    if (values.items.some(item => item.text.length > itemTextLimit)) throw new Error('Shorten the highlighted checklist item before saving.')
+  }
   const incompleteDrawing = Boolean(values.drawing && drawingSource(values.drawing) !== values.drawingPreviewSource)
   return { input: {
     ...(values.pinned === undefined ? {} : { pinned: values.pinned }), ...(values.archived === undefined ? {} : { archived: values.archived }),
@@ -102,8 +109,12 @@ export class AutomaticSave {
       const snapshot = this.latest
       let receipt: DraftReceipt | undefined
       try {
-        if (this.base) this.base = await this.options.persistence.ownBase(this.base)
-        const operationId = this.base ? crypto.randomUUID() : this.options.noteId
+        // A live acknowledgement can arrive while the draft is being written.
+        // Keep this draft and its queued change on the same editing base.
+        const original = this.base
+        const base = original ? await this.options.persistence.ownBase(original) : null
+        if (this.base === original) this.base = base
+        const operationId = base ? crypto.randomUUID() : this.options.noteId
         receipt = await this.options.db.transaction('rw', [this.options.db.drafts, this.options.db.meta], async () => {
           if (this.first && this.epoch === undefined && !this.options.recovered) this.epoch = (await this.options.db.meta.get('sync'))?.epoch
           this.first = false
@@ -111,8 +122,8 @@ export class AutomaticSave {
           if (this.options.resumeOnly && (!existing || existing.token !== this.token)) return undefined
           if (existing && existing.token !== this.token) this.key = `automatic:${this.options.noteId}:${this.session}:${crypto.randomUUID()}`
           const token = crypto.randomUUID()
-          const row: LocalDraft = { key: this.key, token, accountId: this.options.db.accountId, noteId: this.base?.id ?? this.options.noteId,
-            baseNote: this.base, epoch: (this.base as LocalNote | null)?.localEpoch ?? this.epoch, queuedAt: this.queuedAt,
+          const row: LocalDraft = { key: this.key, token, accountId: this.options.db.accountId, noteId: base?.id ?? this.options.noteId,
+            baseNote: base, epoch: base?.localEpoch ?? this.epoch, queuedAt: this.queuedAt,
             values: snapshot.values, updatedAt: new Date().toISOString(), automatic: { kind: this.options.kind, session: this.session, operationId } }
           await this.options.db.drafts.put(row); this.token = token
           return { key: row.key, token, epoch: row.epoch, queuedAt: row.queuedAt }
@@ -122,22 +133,22 @@ export class AutomaticSave {
         const hasContent = snapshot.values.type === 'text'
           ? (snapshot.values.sourceMode ? snapshot.values.sourceDraft.trim() : contentToPlainText(snapshot.values.richDocument).trim())
           : snapshot.values.items.some((item) => item.text.trim())
-        if (!this.base && !snapshot.values.title.trim() && !hasContent && !snapshot.values.attachmentIds.length && !snapshot.values.audioAttachmentId && !snapshot.values.drawing) {
+        if (!base && !snapshot.values.title.trim() && !hasContent && !snapshot.values.attachmentIds.length && !snapshot.values.audioAttachmentId && !snapshot.values.drawing) {
           await this.options.db.transaction('rw', this.options.db.drafts, async () => { if ((await this.options.db.drafts.get(receipt!.key))?.token === receipt!.token) await this.options.db.drafts.delete(receipt!.key) }); this.processed = snapshot.version; continue
         }
-        const { input, incompleteDrawing } = automaticInput(snapshot.values, this.base)
-        if (!this.base && incompleteDrawing) {
+        const { input, incompleteDrawing } = automaticInput(snapshot.values, base)
+        if (!base && incompleteDrawing) {
           this.processed = snapshot.version
           this.publish()
           continue
         }
-        if (this.base && await this.options.db.conflicts.get(this.base.id)) throw new Error('This note has changes from another device. Both versions are preserved. Close this note to compare them.')
+        if (base && await this.options.db.conflicts.get(base.id)) throw new Error('This note has changes from another device. Both versions are preserved. Close this note to compare them.')
         let saved: LocalNote
-        if (!this.base) {
+        if (!base) {
           const createInput: Record<string, unknown> = { ...input, id: this.options.noteId, type: snapshot.values.type }
           if (!createInput.audioAttachmentId) delete createInput.audioAttachmentId
           saved = await this.options.persistence.create(createInput as CreateNoteInput, operationId, receipt)
-        } else saved = await this.options.persistence.save(this.base, input, operationId, incompleteDrawing ? undefined : receipt)
+        } else saved = await this.options.persistence.save(base, input, operationId, incompleteDrawing ? undefined : receipt)
         this.base = saved
         if (incompleteDrawing) await this.options.db.drafts.update(receipt.key, (row) => { if (row.token === receipt!.token) row.baseNote = saved })
         this.error = ''

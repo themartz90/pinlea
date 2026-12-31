@@ -9,8 +9,11 @@ function pushKey(value: string) {
   return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0))
 }
 
-export function RemindersPanel({ accountId, notifications, setNotifications, inboxError }: ReturnType<typeof useReminderInbox> & { accountId: string }) {
+export function RemindersPanel({ accountId, notifications, updateInbox, inboxError, inboxLoading }: ReturnType<typeof useReminderInbox> & { accountId: string }) {
   const [reminders, setReminders] = useState<Reminder[]>([])
+  const [loading, setLoading] = useState(true)
+  const [listError, setListError] = useState('')
+  const [inboxActions, setInboxActions] = useState<Record<string, { pending: boolean; error?: string }>>({})
   const [rowActions, setRowActions] = useState<Record<string, { pending: boolean; error?: string }>>({})
   const listVersion = useRef(0)
   const [pushEnabled, setPushEnabled] = useState(false)
@@ -19,18 +22,22 @@ export function RemindersPanel({ accountId, notifications, setNotifications, inb
 
   useEffect(() => {
     let active = true
-    let loading = false
+    let fetching = false
     const load = async () => {
-      if (loading) return
-      loading = true
+      if (fetching) return
+      fetching = true
       const version = listVersion.current
       try {
         const upcoming = await listRemindersRequest(false)
         if (!active || version !== listVersion.current) return
         setReminders(upcoming.reminders)
+        setListError('')
       } catch (cause) {
-        if (active && version === listVersion.current) setMessage(cause instanceof Error ? cause.message : 'Reminders could not be loaded.')
-      } finally { loading = false }
+        if (active && version === listVersion.current) setListError(cause instanceof Error ? cause.message : 'Reminders could not be loaded.')
+      } finally {
+        fetching = false
+        if (active) setLoading(false)
+      }
     }
     void getCapabilities().then((capabilities) => {
       if (!active) return
@@ -87,28 +94,49 @@ export function RemindersPanel({ accountId, notifications, setNotifications, inb
   }
 
   async function inboxAction(notification: InboxNotification, action: 'read' | 'dismiss') {
+    if (inboxActions[notification.id]?.pending) return
+    setInboxActions(current => ({ ...current, [notification.id]: { pending: true } }))
     try {
-      await updateNotificationRequest(notification.id, action)
-      if (action === 'dismiss') setNotifications((current) => current.filter((item) => item.id !== notification.id))
-      else setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, readAt: new Date().toISOString() } : item))
-    } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'The notification could not be updated.') }
+      const updated = await updateNotificationRequest(notification.id, action)
+      updateInbox(current => current.flatMap(item => {
+        if (item.id !== notification.id) return [item]
+        return action === 'dismiss' ? [] : [updated]
+      }))
+      setInboxActions(current => {
+        const remaining = { ...current }
+        delete remaining[notification.id]
+        return remaining
+      })
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : 'The notification could not be updated.'
+      setInboxActions(current => ({ ...current, [notification.id]: { pending: false, error } }))
+    }
   }
 
   return <div className="reminders-page workspace-page">
     <h1>Reminders</h1>
     {message && <p role="status">{message}</p>}
-    {inboxError && <p role="alert">{inboxError}</p>}
-    <section><h2>Upcoming</h2>{reminders.length === 0 ? <p>No upcoming reminders.</p> : reminders.map((reminder) => <article className="reminder-row" key={reminder.id}>
+    <section><h2>Upcoming</h2>
+      {listError && <p className="error" role="alert">{listError}</p>}
+      {loading && <p>Loading reminders…</p>}
+      {!loading && !listError && !reminders.length && <p>No upcoming reminders.</p>}
+      {reminders.map((reminder) => <article className="reminder-row" key={reminder.id}>
       <div><strong>{reminder.noteTitle ?? 'Note'}</strong><p>{new Date(reminder.nextAt).toLocaleString(undefined, { timeZone: reminder.timeZone })} · {reminder.timeZone}{reminder.recurrence ? ` · ${reminder.recurrence.frequency}` : ''}</p>
         {rowActions[reminder.id]?.error && <p role="status">{rowActions[reminder.id]?.error}</p>}
       </div>
       <button type="button" disabled={rowActions[reminder.id]?.pending} onClick={() => void reminderAction(reminder, 'snooze')}>Snooze 10 minutes</button>
       <button type="button" disabled={rowActions[reminder.id]?.pending} onClick={() => void reminderAction(reminder, 'complete')}>Complete</button>
     </article>)}</section>
-    <section><h2>Notifications</h2>{notifications.length === 0 ? <p>No notifications.</p> : notifications.map((notification) => <article className="notification-row" key={notification.id}>
-      <div><strong>{notification.title || 'Pinlea reminder'}</strong><p>{new Date(notification.occurrenceAt).toLocaleString()}{notification.readAt ? ' · Read' : ' · Unread'}</p></div>
-      {!notification.readAt && <button type="button" onClick={() => void inboxAction(notification, 'read')}>Mark read</button>}
-      <button type="button" onClick={() => void inboxAction(notification, 'dismiss')}>Dismiss</button>
+    <section><h2>Notifications</h2>
+      {inboxError && <p className="error" role="alert">{inboxError}</p>}
+      {inboxLoading && <p>Loading notifications…</p>}
+      {!inboxLoading && !inboxError && !notifications.length && <p>No notifications.</p>}
+      {notifications.map((notification) => <article className="notification-row" key={notification.id}>
+      <div><strong>{notification.title || 'Pinlea reminder'}</strong><p>{new Date(notification.occurrenceAt).toLocaleString()}{notification.readAt ? ' · Read' : ' · Unread'}</p>
+        {inboxActions[notification.id]?.error && <p className="error" role="alert">{inboxActions[notification.id]?.error}</p>}
+      </div>
+      {!notification.readAt && <button type="button" disabled={inboxActions[notification.id]?.pending} onClick={() => void inboxAction(notification, 'read')}>Mark read</button>}
+      <button type="button" disabled={inboxActions[notification.id]?.pending} onClick={() => void inboxAction(notification, 'dismiss')}>Dismiss</button>
     </article>)}</section>
     <section><h2>Browser notifications</h2>
       <p>{pushEnabled ? 'Enable notifications to see reminders on this device.' : 'With browser notifications enabled, reminders can appear while Pinlea is open. You can also find them in the inbox above.'}</p>

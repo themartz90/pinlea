@@ -2,13 +2,34 @@
 
 All notable changes to Pinlea are documented here.
 
-## Unreleased
+## v0.1.1 (2026-12-31)
 
 ### Added
-- **Sliding session renewal and `PINLEA_SESSION_DAYS`:** Active browser sessions now automatically extend their expiration window and cookie once per day (up to half the configured session lifetime) while keeping idle expiration and instant revocation intact. Session length is configurable via `PINLEA_SESSION_DAYS` (1 to 365 days, default `30`).
+- Open **Checklist settings** directly in a checklist or go to **Settings → Checklists**. You can also change where new items go and whether checked items move down in **View options**.
+- Active browser sessions now renew automatically. Use `PINLEA_SESSION_DAYS` to set the session lifetime to 1 through 365 days. The default is 30 days.
+
+### Changed
+- Settings now starts with a section menu that stays in view as you scroll. On narrow screens, use **Go to** to jump to a section.
+- Closing a new note asks Pinlea to sync it straight away. While you type, edits still save locally and sync in batches.
+- On large boards, Pinlea reads cards in smaller batches so a long search or filter doesn't hold up saves for the entire scan.
 
 ### Fixed
-- **VAPID key generation command:** Fixed the `docker compose exec` working directory (`-w /app/apps/server`) in `docs/operations.md` and added a short Web Push VAPID setup snippet to `README.md`.
+- Checking an item in a long checklist no longer scrolls the editor to the bottom or expands a collapsed group of completed items. Long items wrap on small screens.
+- Typing in long checklists no longer redraws every row. At 1,000 items, the editor asks you to remove one before adding another.
+- If a title or checklist item is too long to save, the editor marks the field and keeps your full text for correction.
+- Long titles no longer push the editor or the restore button off screen on phones.
+- Titles with emoji now use the same character limit in the editor and on the server.
+- Adding a photo or editing a new note as its first save completes no longer creates a false conflict.
+- Fixed clipped card actions and checklist previews in the aligned grid on phones.
+- Fixed sideways scrolling caused by the image picker in WebKit on narrow screens.
+- Screen readers can now tell a label named Archive from the Archive button. Label headings also show a tag icon.
+- A new import stays in **Previous imports** even if loading its progress fails. You can retry the progress check without uploading the archive again.
+- Settings and reminders now show loading errors where they happen. Refreshing checklist settings after a conflict leaves an unsaved display name alone.
+- If another tab saves new work during logout, Pinlea keeps it on the device and asks you to sign back in to the same account to sync it.
+- Fixed an account mix-up when the browser couldn't cache the signed-in profile. Finishing logout in one tab no longer clears a newer login in another.
+- Live updates resume after a failed **Retry sync**. Late responses from a previous session no longer interfere with the next login.
+- Pinlea now tells you when it runs out of browser storage while sending a queued change or can't read the sync queue.
+- Fixed the working directory in the VAPID key generation command and added Web Push setup instructions to the README.
 
 ## v0.1.0 (2026-12-20)
 

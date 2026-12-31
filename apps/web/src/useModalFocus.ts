@@ -17,6 +17,7 @@ export function useModalFocus<T extends HTMLElement>(active: boolean, onClose: (
     const previous = opener.current
     const scrollX = window.scrollX
     const scrollY = window.scrollY
+    const path = window.location.pathname
     const overflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const background = document.querySelectorAll<HTMLElement>('.topbar, .workspace')
@@ -58,7 +59,7 @@ export function useModalFocus<T extends HTMLElement>(active: boolean, onClose: (
       element.removeEventListener('keydown', keydown)
       background.forEach((item) => { item.inert = false })
       document.body.style.overflow = overflow
-      window.scrollTo(scrollX, scrollY)
+      if (window.location.pathname === path) window.scrollTo(scrollX, scrollY)
       previous?.focus({ preventScroll: true })
     }
   }, [active])

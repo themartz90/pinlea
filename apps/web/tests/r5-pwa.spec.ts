@@ -417,13 +417,14 @@ for (const action of ['Copy token', 'Dismiss token']) test(`keeps a one-time tok
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByLabel('Account password').fill('r5-browser-synthetic-password')
   await page.getByRole('button', { name: 'Create token', exact: true }).click()
-  await expect(page.getByLabel('One-time token')).toBeVisible()
+  const oneTimeToken = page.getByRole('textbox', { name: 'One-time token', exact: true })
+  await expect(oneTimeToken).toBeVisible()
   await requestUpdate(second, request)
   await second.getByRole('button', { name: 'Update Pinlea' }).click()
   await expect(second.locator('.update-banner')).toContainText('Sync pending changes')
-  await expect(page.getByLabel('One-time token')).toBeVisible()
-  expect(await page.evaluate(async () => {
-    const secret = (document.querySelector('[aria-label="One-time token"]') as HTMLTextAreaElement).value
+  await expect(oneTimeToken).toBeVisible()
+  expect(await oneTimeToken.evaluate(async (element: HTMLTextAreaElement) => {
+    const secret = element.value
     if ([localStorage, sessionStorage].some((store) => Object.values(store).some((value) => value.includes(secret)))) return false
     for (const entry of await indexedDB.databases()) {
       const db = await new Promise<IDBDatabase>((resolve) => { const req = indexedDB.open(entry.name!); req.onsuccess = () => resolve(req.result) })
@@ -435,11 +436,11 @@ for (const action of ['Copy token', 'Dismiss token']) test(`keeps a one-time tok
     return true
   })).toBe(true)
   if (action === 'Copy token') {
-    await page.evaluate(() => {
+    await oneTimeToken.evaluate((element: HTMLTextAreaElement) => {
       const state = { called: false, release: undefined as (() => void) | undefined }
       Object.assign(window, { r5Copy: state })
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => {
-        if (value !== (document.querySelector('[aria-label="One-time token"]') as HTMLTextAreaElement).value) throw new Error('Wrong copy value')
+        if (value !== element.value) throw new Error('Wrong copy value')
         state.called = true
         await new Promise<void>((resolve) => { state.release = resolve })
       } } })
@@ -450,10 +451,10 @@ for (const action of ['Copy token', 'Dismiss token']) test(`keeps a one-time tok
     await expect.poll(() => page.evaluate(() => (window as Window & { r5Copy?: { called: boolean } }).r5Copy?.called)).toBe(true)
     await second.getByRole('button', { name: 'Update Pinlea' }).click()
     await expect(second.locator('.update-banner')).toContainText('Sync pending changes')
-    await expect(page.getByLabel('One-time token')).toBeVisible()
+    await expect(oneTimeToken).toBeVisible()
     await page.evaluate(() => (window as Window & { r5Copy?: { release?: () => void } }).r5Copy?.release?.())
   }
-  await expect(page.getByLabel('One-time token')).toHaveCount(0)
+  await expect(oneTimeToken).toHaveCount(0)
   await second.getByRole('button', { name: 'Update Pinlea' }).click()
   await second.waitForFunction(() => (window as Window & { __r5Shell?: string }).__r5Shell === 'B')
 })

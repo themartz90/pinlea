@@ -11,10 +11,36 @@
 .workspace-page button { font-size: .875rem; }
 .workspace-page button + button { margin-inline-start: 6px; }
 
-.settings-links { display: flex; flex-wrap: wrap; gap: 4px; }
-.settings-links a { color: var(--accent-strong); text-decoration: none; padding: 7px 12px; border-radius: 7px; }
-.settings-links a:hover { background: var(--selected); }
-.settings-links a:first-child { margin-inline-start: -12px; }
+.settings-page { container-type: inline-size; --settings-top: 68px; }
+.settings-page h1 { margin-bottom: 8px; }
+.settings-links {
+  position: sticky;
+  top: var(--settings-top);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.settings-links a {
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 500;
+  text-decoration: none;
+  padding: 13px 10px 11px;
+  border-bottom: 3px solid transparent;
+}
+.settings-links a:hover { color: var(--text); background: var(--control); }
+.settings-links a[aria-current] { color: var(--accent-strong); border-color: var(--accent); font-weight: 600; }
+.settings-links a:focus-visible { outline-offset: -3px; }
+.settings-links label { display: none; }
+@media (max-width: 760px) { .settings-page { --settings-top: 60px; } }
+@container (max-width: 42rem) {
+  .settings-links a { display: none; }
+  .settings-links label { display: grid; width: 100%; grid-template-columns: auto minmax(0, 1fr); align-items: center; padding: 8px 0; gap: 14px; }
+}
 
 .workspace-page.settings-page > section,
 .workspace-page.reminders-page > section {
@@ -23,18 +49,54 @@
   scroll-margin-top: 84px;
 }
 
-.settings-page .export-formats { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
+.settings-page .export-formats { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container (max-width: 32rem) { .settings-page .export-formats { grid-template-columns: 1fr; } }
 .export-formats a { display: block; padding: 10px 14px; background: var(--control); border-radius: 6px; font-size: .9rem; text-decoration-thickness: 1px; text-underline-offset: .22em; }
 .export-formats a:hover { background: var(--selected); }
 .settings-page .import-limits { margin-bottom: 14px; font-size: .875rem; }
 .import-limits > summary { display: inline-block; padding: 5px 0; color: var(--accent-strong); text-decoration: underline; text-underline-offset: .22em; }
+.workspace-page.settings-page > section, .settings-page section :is(input, select, button, summary, a, textarea) {
+  scroll-margin-top: calc(var(--settings-top) + 60px);
+}
+@container (max-width: 42rem) {
+  .workspace-page.settings-page > section, .settings-page section :is(input, select, button, summary, a, textarea) {
+    scroll-margin-top: calc(var(--settings-top) + 74px);
+  }
+}
 .settings-page section > label { margin: 14px 0; }
+.settings-page section > .settings-checkbox { margin: 8px 0 0; }
+.settings-page section > :last-child { margin-bottom: 0; }
+.settings-page section p { font-size: .925rem; }
+.settings-page .new-item-position { display: flex; justify-content: space-between; flex-wrap: wrap; }
+.settings-page .new-item-position select { width: min(230px, 100%); }
+.settings-page .checklist-settings { gap: 8px; }
+.settings-page .checklist-settings label, .settings-page .settings-checkbox { font-size: .95rem; }
+.settings-page .setting-hint { font-size: .875rem; }
+.settings-page form button[type="submit"], .settings-page #import > button:not(:disabled) {
+  background: var(--selected);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.settings-page form button[type="submit"]:hover, .settings-page #import > button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--selected) 85%, var(--accent));
+}
+.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-actions button + button { margin: 0; }
+@container (max-width: 25rem) {
+  .settings-page .new-item-position { gap: 6px; }
+  .settings-page .new-item-position select { width: 100%; }
+}
 .settings-page form { max-width: 540px; }
 .settings-page form button[type="submit"] { justify-self: start; }
 .settings-page fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 7px; }
 .settings-page legend { font-size: .875rem; padding: 0 5px; }
 .settings-page fieldset label { display: flex; align-items: center; }
-.settings-page li { overflow-wrap: anywhere; }
+.workspace-page :is(li, p, strong, button) { overflow-wrap: anywhere; }
+.settings-page .token-list { padding: 0; list-style: none; }
+.settings-page .token-list li { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
+.settings-page .token-list div { flex: 1 1 240px; min-width: 0; }
+.settings-page .token-list p { margin: 4px 0; }
+.settings-page .token-list button { max-width: 100%; }
 .reminders-page :is(.reminder-row, .notification-row) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
 .reminders-page article > div { flex: 1 1 225px; min-width: 0; }
 .reminders-page article p { margin: 4px 0; font-size: .875rem; }
@@ -47,8 +109,25 @@
 .settings-page .account-forms { display: grid; gap: 20px; margin-top: 14px; }
 .settings-page .account-forms form { margin-top: 0; padding-top: 14px; border-top: 1px solid var(--border); }
 .settings-page .account-forms h3 { margin: 0; font-size: .95rem; }
+.settings-page .account-forms p { margin: 0; }
+@container (min-width: 42rem) {
+  .settings-page .account-forms form { max-width: none; }
+  .settings-page .account-forms :is(h3, p, .current-password) { grid-column: 1 / -1; }
+  .settings-page .profile-form { grid-template-columns: minmax(0, 1fr) max-content; align-items: end; }
+  .settings-page .profile-form button { min-height: 40px; }
+  .settings-page .password-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-page .password-form button { grid-column: 1 / -1; }
+}
 .settings-page .session-list { list-style: none; padding: 0; margin: 14px 0 0; }
 .settings-page .session-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border); }
 .settings-page .session-meta { display: grid; gap: 3px; min-width: 0; flex: 1 1 240px; font-size: .875rem; color: var(--muted); }
 .settings-page .session-current { justify-self: start; display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--selected); color: var(--accent-strong); font-size: .75rem; font-weight: 600; margin-bottom: 2px; }
+@container (min-width: 42rem) {
+  .settings-page .session-meta { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .settings-page .session-row > :is(button, .session-current) { width: 120px; text-align: center; }
+  .settings-page .session-meta time { display: block; color: var(--text); }
+}
 .settings-page .session-actions { margin-top: 14px; }
+@container (max-width: 42rem) {
+  .settings-page .session-current { order: -1; }
+}

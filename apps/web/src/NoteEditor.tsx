@@ -1,10 +1,14 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { liveQuery } from 'dexie'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { IconCheck, IconX, IconBold, IconItalic, IconUnderline, IconStrikethrough, IconList, IconListNumbers, IconBlockquote, IconCodeDots, IconArrowBackUp, IconArrowForwardUp, IconCode, IconPalette, IconPhoto, IconBell, IconDots, IconPin, IconPinFilled, IconTag, IconExternalLink } from './icons'
 import { LabelPicker } from './LabelPicker'
 import { LinkPreviewCard } from './LinkPreviewCard'
 import { ChecklistEditor } from './ChecklistEditor'
+import { ChecklistSettings } from './ChecklistSettings'
+import { exceedsTitleLimit, titleHint } from './noteLimits'
+import type { PreferenceControls } from './usePreferences'
+import { IconSettings, IconChevronDown } from './icons'
 import { backgrounds, noteColors, noteStyle, type ThemeName } from './appearance'
 import { useModalFocus } from './useModalFocus'
 import { attachmentMetadataRequest, completeUploadRequest, createUploadRequest, uploadContentRequest } from './api'
@@ -65,7 +69,7 @@ export type NoteEditorProps = {
   recovered: LocalDraft | null
   labels: Label[]
   onCreateLabel: (name: string) => Promise<Label>
-  checklistSettings: { moveChecked: boolean; newItem: 'top' | 'bottom' | 'after-current' }
+  checklistSettings: PreferenceControls
   onClose: () => void
   onSave: (note: Note, input: Record<string, unknown>, operationId: string, draft?: DraftReceipt) => Promise<void>
   onSaveCopy: (note: Note, input: Record<string, unknown>, operationId: string, draft: DraftReceipt, intent: RecoveryCopyIntent) => Promise<void>
@@ -82,11 +86,15 @@ export type NoteEditorProps = {
 export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, baseEpoch, db, persistence, timestamp, recovered, labels, onCreateLabel, checklistSettings, onClose, onSave, onSaveCopy, onConvert, onConvertToText, onTrash, onRestore, onPurge, onDirtyChange, linkPreviews, capture }: NoteEditorProps) {
   const activeTheme: ThemeName = themeProp ?? (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
   const note = recovered?.baseNote ?? currentNote
+  const canSetChecklist = note.type === 'checklist' && !note.trashed
+  const { checklistMoveChecked = true, checklistNewItem = 'bottom' } = checklistSettings.values
   const exceptionalRecovery = Boolean(recovered && (recovered.recoveryOperation || recovered.replacesOperationId || (!recovered.automatic && recovered.baseNote)))
   const [remoteNote, setRemoteNote] = useState<{ revision: number; plainText: string } | null>(() => note.revision > 0 ? { revision: note.revision, plainText: note.plainText } : null)
   const serverReady = Boolean(remoteNote && remoteNote.revision > 0)
   const initial = recovered?.values as Partial<EditorDraftValues> | undefined
   const [title, setTitle] = useState(initial?.title ?? note.title)
+  const titleHintId = useId()
+  const titleTooLong = exceedsTitleLimit(title)
   const [items, setItems] = useState<ChecklistItem[]>(initial?.items ?? note.checklist ?? [])
   const [color, setColor] = useState(initial?.color ?? note.color)
   const [background, setBackground] = useState<string | null>(initial ? initial.background ?? null : note.background)
@@ -766,15 +774,15 @@ export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, 
   }
 
   function updateItem(id: string, changes: Partial<ChecklistItem>) {
-    setItems((current) => changeChecklistItem(current, id, changes, checklistSettings.moveChecked))
+    setItems((current) => changeChecklistItem(current, id, changes, checklistMoveChecked))
     setDirty(true)
   }
 
   function addItem() {
     const item: ChecklistItem = { id: crypto.randomUUID(), text: '', checked: false, parentId: null }
     setItems((current) => {
-      if (checklistSettings.newItem === 'top') return [item, ...current]
-      if (checklistSettings.newItem === 'after-current' && activeItem) {
+      if (checklistNewItem === 'top') return [item, ...current]
+      if (checklistNewItem === 'after-current' && activeItem) {
         const index = current.findIndex((candidate) => candidate.id === activeItem)
         if (index >= 0) {
           item.parentId = current[index]!.parentId
@@ -785,7 +793,7 @@ export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, 
       return [...current, item]
     })
     setDirty(true)
-    requestAnimationFrame(() => dialog.current?.querySelector<HTMLInputElement>(`[data-item-id="${CSS.escape(item.id)}"] input:not([type="checkbox"])`)?.focus())
+    requestAnimationFrame(() => dialog.current?.querySelector<HTMLTextAreaElement>(`[data-item-id="${CSS.escape(item.id)}"] textarea`)?.focus())
   }
 
   return (
@@ -814,12 +822,23 @@ export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, 
         style={noteStyle(color, background, activeTheme)}
         data-background={background ?? 'none'}>
         <div className="editor-header">
-          <h2 id={capture ? undefined : "editor-title"} className={capture ? "sr-only" : undefined}>{note.trashed ? 'Trashed note' : note.type === 'text' ? 'Edit note' : 'Edit checklist'}</h2>
+          <h2 id={capture ? undefined : "editor-title"} className={capture || canSetChecklist ? "sr-only" : undefined}>{note.trashed ? 'Trashed note' : note.type === 'text' ? 'Edit note' : 'Edit checklist'}</h2>
+          {canSetChecklist && <details className="popover editor-section checklist-options">
+            <summary aria-label="Checklist settings" title="Checklist settings">
+              <IconSettings aria-hidden="true" /><span>Checklist settings</span><IconChevronDown aria-hidden="true" />
+            </summary>
+            <div className="popover-panel">
+              <h3>Settings for all checklists</h3>
+              <ChecklistSettings controls={checklistSettings} />
+            </div>
+          </details>}
           {!capture && !note.trashed && !exceptionalRecovery && dirty && <span className="editor-save-indicator" role="status">{automatic.working ? 'Saving…' : automatic.error ? 'Save issue' : automatic.durable ? 'Saved on device' : 'Unsaved'}</span>}
           <button type="button" onClick={() => void requestClose()} className="icon-button" aria-label={capture ? "Close capture" : "Close editor"} disabled={busy}><IconX aria-hidden="true" /></button>
         </div>
         <input className="note-title" aria-label={capture ? "New note title" : "Note title"} value={title} autoFocus readOnly={note.trashed || busy}
+          aria-invalid={titleTooLong || undefined} aria-describedby={titleTooLong ? titleHintId : undefined}
           onChange={(event) => { setTitle(event.target.value); setDirty(true) }} placeholder="Title" />
+        {titleTooLong && <p className="field-hint" role="status" id={titleHintId}>{titleHint}</p>}
 
         <fieldset className="editor-fields" disabled={note.trashed || busy}>
         {note.type === 'text' || rawConversionSource ? (
@@ -920,7 +939,7 @@ export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, 
             )}
           </>
         ) : (
-          <ChecklistEditor groupCompleted={checklistSettings.moveChecked} items={items} disabled={note.trashed || busy} onChange={(next) => { setItems(next); setDirty(true) }}
+          <ChecklistEditor groupCompleted={checklistMoveChecked} items={items} disabled={note.trashed || busy} onChange={(next) => { setItems(next); setDirty(true) }}
             onCheck={updateItem} onActive={setActiveItem} onAdd={addItem} />
         )}
 
@@ -1063,7 +1082,10 @@ export function NoteEditor({ note: currentNote, theme: themeProp, initialImage, 
             }}>Move to trash</button>
             {note.type === 'text' && <button type="button" onClick={() => void convert()} disabled={busy || pendingSelection}>Convert to checklist</button>}
             {note.type === 'checklist' && !rawConversionSource && <>
-              {onConvertToText && (!capture || automatic.base) && <button type="button" onClick={() => void convertToText()} disabled={busy || pendingSelection}>Convert to text</button>}
+              {onConvertToText && (!capture || automatic.base) && <>
+                <button type="button" onClick={() => void convertToText()} disabled={busy || pendingSelection || exceptionalRecovery}>Convert to text</button>
+                {exceptionalRecovery && <p>Save a copy to convert the recovered checklist to text.</p>}
+              </>}
               <button type="button" disabled={busy || !items.some((item) => item.checked)} onClick={() => {
                 setItems((current) => current.map((item) => item.checked ? { ...item, checked: false } : item))
                 setDirty(true)

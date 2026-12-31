@@ -192,10 +192,29 @@ export function openAccountDatabase(accountId: string) {
   return new AccountDatabase(accountId)
 }
 
-export async function deleteAccountDatabase(accountId: string) {
-  const db = openAccountDatabase(accountId)
-  db.close()
-  await db.delete()
+async function pendingWork(db: AccountDatabase) {
+  const [operations, conflicts, drafts] = await Promise.all([
+    db.outbox.toCollection().primaryKeys(), db.conflicts.toArray(), db.drafts.toArray()
+  ])
+  return new Set([
+    ...operations.map(id => 'operation:' + id),
+    ...conflicts.map(item => JSON.stringify(['conflict', item.noteId, item.createdAt, item.local.updatedAt])),
+    ...drafts.map(item => JSON.stringify(['draft', item.key, item.token]))
+  ])
+}
+
+export function pendingWorkBeforeLogout(db: AccountDatabase) {
+  return db.transaction('r', db.outbox, db.conflicts, db.drafts, () => pendingWork(db))
+}
+
+export function clearAccountAfterLogout(db: AccountDatabase, confirmed: ReadonlySet<string>) {
+  // Another tab can still save while the logout request is in flight. Check and
+  // clear in a single transaction so no edit can land between the two steps.
+  return db.transaction('rw', db.tables, async () => {
+    for (const id of await pendingWork(db)) if (!confirmed.has(id)) return false
+    await Promise.all(db.tables.map(table => table.clear()))
+    return true
+  })
 }
 
 export async function exportAccountDatabase(db: AccountDatabase) {

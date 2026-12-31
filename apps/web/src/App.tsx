@@ -2,24 +2,15 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } 
 import type { User } from '@openkeep/contracts'
 import { ApiError, getMe, getSetupStatus, login, setupOwner } from './api'
 import { Brand } from './Brand'
-import { cachedUserKey } from './identity'
+import { cachedUser, cacheUser, clearCachedUser } from './identity'
 import './pwaInstall'
 import { setUpdateClientReady } from './updateSafety'
 
 const NotesBoard = lazy(() => import('./NotesBoard').then((module) => ({ default: module.NotesBoard })))
 
-type Access = { kind: 'loading' } | { kind: 'setup' } | { kind: 'login' } | { kind: 'ready'; user: User }
+type Access = { kind: 'loading' } | { kind: 'setup' } | { kind: 'login'; notice?: string } | { kind: 'ready'; user: User; cached: boolean }
 
-function cachedUser(): User | null {
-  try {
-    const value = localStorage.getItem(cachedUserKey)
-    return value ? JSON.parse(value) as User : null
-  } catch {
-    return null
-  }
-}
-
-function AccessForm({ setup, onComplete }: { setup: boolean; onComplete: (user: User) => void }) {
+function AccessForm({ setup, onComplete, notice = '' }: { setup: boolean; onComplete: (user: User) => void; notice?: string }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -50,6 +41,7 @@ function AccessForm({ setup, onComplete }: { setup: boolean; onComplete: (user: 
         <Brand />
         <h1>{setup ? 'Set up Pinlea' : 'Welcome back'}</h1>
         <p>{setup ? 'Create the first owner account. Registration stays closed afterward.' : 'Log in to your Pinlea account.'}</p>
+        {notice && <p role="alert">{notice}</p>}
         <form onSubmit={submit}>
           {setup && <label>Display name<input name="displayName" autoComplete="name" required maxLength={80} /></label>}
           <label>Username<input name="username" autoComplete="username" required minLength={3} maxLength={32} pattern="[A-Za-z0-9._\-]+" /></label>
@@ -99,17 +91,16 @@ export function App() {
         }
         const { user } = await getMe()
         if (active) {
-          localStorage.setItem(cachedUserKey, JSON.stringify(user))
-          setAccess({ kind: 'ready', user })
+          setAccess({ kind: 'ready', user, cached: cacheUser(user) })
         }
       } catch (cause) {
         if (!active) return
         if (cause instanceof ApiError && cause.status === 401) {
-          localStorage.removeItem(cachedUserKey)
+          clearCachedUser()
           setAccess({ kind: 'login' })
         } else {
           const cached = cachedUser()
-          setAccess(cached ? { kind: 'ready', user: cached } : { kind: 'login' })
+          setAccess(cached ? { kind: 'ready', user: cached, cached: true } : { kind: 'login' })
         }
       }
     }
@@ -118,8 +109,7 @@ export function App() {
   }, [])
 
   function complete(user: User) {
-    localStorage.setItem(cachedUserKey, JSON.stringify(user))
-    setAccess({ kind: 'ready', user })
+    setAccess({ kind: 'ready', user, cached: cacheUser(user) })
     if ('serviceWorker' in navigator) void navigator.serviceWorker.ready.then((registration) => {
       ;(registration.waiting ?? registration.active)?.postMessage({ type: 'warm-openkeep-shell' })
     })
@@ -131,12 +121,11 @@ export function App() {
 
   if (access.kind === 'loading') return <main className="access"><p>Loading Pinlea…</p></main>
   if (access.kind === 'setup') return <AccessForm setup onComplete={complete} />
-  if (access.kind === 'login') return <AccessForm setup={false} onComplete={complete} />
+  if (access.kind === 'login') return <AccessForm setup={false} notice={access.notice ?? ''} onComplete={complete} />
   return <>
     <Suspense fallback={<main className="access"><p>Loading Pinlea…</p></main>}>
-      <NotesBoard user={access.user} onLogout={() => {
-        localStorage.removeItem(cachedUserKey)
-        setAccess({ kind: 'login' })
+      <NotesBoard key={access.user.id} user={access.user} cached={access.cached} onLogout={(notice = '') => {
+        setAccess({ kind: 'login', notice })
       }} />
     </Suspense>
     {updateReady && <aside className="update-banner" role="status"><strong>Pinlea update available</strong>

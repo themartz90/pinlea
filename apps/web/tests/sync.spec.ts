@@ -227,6 +227,252 @@ test('preserves pending work through authentication expiry and re-login', async 
 })
 
 
+async function trackLiveSync(page: Page) {
+  await page.addInitScript(() => {
+    const sources: EventSource[] = []
+    const Original = EventSource
+    window.EventSource = class extends Original {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options)
+        sources.push(this)
+        this.onopen = () => { document.body.dataset.streamCount = String(sources.length) }
+      }
+    }
+    window.addEventListener('simulate-resync', () => sources.at(-1)?.dispatchEvent(new MessageEvent('sync-error', {
+      data: JSON.stringify({ code: 'STALE_EPOCH' })
+    })))
+    window.addEventListener('unhandledrejection', () => { document.body.dataset.unhandled = 'yes' })
+  })
+}
+
+for (const manual of [false, true]) {
+  test(`a failed live resync reconnects ${manual ? 'after a failed manual retry' : 'automatically'}`, async ({ page }) => {
+    await trackLiveSync(page)
+    if (manual) await page.clock.install()
+    await signIn(page)
+    await expect(page.locator('body')).toHaveAttribute('data-stream-count', '1')
+    await page.route('**/api/v1/sync/bootstrap', route => route.abort('failed'), { times: 1 })
+    let offline = manual
+    if (manual) await page.route('**/api/v1/sync/changes?*', route => offline ? route.abort() : route.continue())
+    await page.evaluate(() => window.dispatchEvent(new Event('simulate-resync')))
+    await expect(page.locator('.sync-message')).toContainText('Sync will retry')
+    if (manual) {
+      const failure = page.waitForEvent('requestfailed', request => request.url().includes('/sync/changes?'))
+      await page.getByRole('button', { name: 'Retry sync' }).click()
+      await failure
+      await page.clock.fastForward(5100)
+      await expect(page.locator('.sync-status')).not.toHaveText('Synced')
+      offline = false
+    }
+    await expect(page.locator('body')).toHaveAttribute('data-stream-count', '2', { timeout: 12_000 })
+    await expect(page.locator('.sync-status')).toHaveText('Synced')
+    await expect(page.locator('body')).not.toHaveAttribute('data-unhandled', 'yes')
+  })
+}
+
+for (const trigger of ['online', 'manual'] as const) {
+  test(`late ${trigger} replay after logout cannot reopen sync or block the next login`, async ({ page }) => {
+    await signIn(page)
+    await expect(page.locator('.sync-status')).toHaveText('Synced')
+    await page.evaluate(() => {
+      window.addEventListener('unhandledrejection', () => { document.body.dataset.unhandled = 'yes' })
+    })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const changes = '**/api/v1/sync/changes?*'
+    await page.route(changes, async route => {
+      await gate
+      await route.abort()
+    }, { times: 1 })
+    const started = page.waitForRequest(changes)
+    if (trigger === 'manual') {
+      await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+      await page.getByRole('button', { name: 'Retry sync' }).click()
+    } else await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    const request = await started
+    await openPopover(page, 'Account menu')
+    await page.getByRole('button', { name: 'Log out' }).click()
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+    const failed = page.waitForEvent('requestfailed', item => item === request)
+    release()
+    await failed
+    await page.getByLabel('Username').fill('martin')
+    await page.getByLabel('Password').fill(password)
+    await page.getByRole('button', { name: 'Log in', exact: true }).click()
+    await expect(page.locator('.sync-status')).toHaveText('Synced')
+    await expect(page.locator('body')).not.toHaveAttribute('data-unhandled', 'yes')
+  })
+}
+
+test('storage read errors while reporting sync status stay recoverable', async ({ page }) => {
+  await signIn(page)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await page.evaluate(() => {
+    const count = IDBObjectStore.prototype.count
+    IDBObjectStore.prototype.count = function (...args) {
+      if (this.name === 'outbox') throw new DOMException('Synthetic read failure', 'UnknownError')
+      return count.apply(this, args)
+    }
+    window.addEventListener('restore-reads', () => { IDBObjectStore.prototype.count = count })
+    window.addEventListener('unhandledrejection', () => { document.body.dataset.unhandled = 'yes' })
+    window.dispatchEvent(new Event('offline'))
+  })
+  await expect(page.locator('.sync-message')).toContainText('read')
+  await page.evaluate(() => window.dispatchEvent(new Event('restore-reads')))
+  await page.getByRole('button', { name: 'Retry sync' }).click()
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await expect(page.locator('body')).not.toHaveAttribute('data-unhandled', 'yes')
+})
+
+test('a local dispatch failure leaves the note queued and can be retried', async ({ page }) => {
+  await signIn(page)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'outbox' && args[0]?.status === 'sending') {
+        throw new DOMException('Synthetic dispatch failure', 'QuotaExceededError')
+      }
+      return put.apply(this, args)
+    }
+    window.addEventListener('restore-writes', () => { IDBObjectStore.prototype.put = put })
+    window.addEventListener('unhandledrejection', () => { document.body.dataset.unhandled = 'yes' })
+  })
+  let sends = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/notes') sends++
+  })
+  await ensureQuickCaptureExpanded(page)
+  await page.getByLabel('New note title').fill('Still on this device')
+  await page.getByRole('button', { name: 'Close capture' }).click()
+  await expect(page.locator('.note-card')).toContainText('Still on this device')
+  await expect(page.locator('.sync-message')).toContainText('browser storage')
+  await expect(page.locator('.sync-status')).toContainText('1 pending')
+  expect(sends).toBe(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('restore-writes')))
+  await retrySync(page)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  expect(sends).toBe(1)
+  await expect(page.locator('body')).not.toHaveAttribute('data-unhandled', 'yes')
+  await page.reload()
+  await expect(page.locator('.note-card')).toContainText('Still on this device')
+})
+
+test('cancelling logout preserves pending work and confirming it clears this account', async ({ page }) => {
+  await signIn(page)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await page.route('**/api/v1/notes', route => route.request().method() === 'POST' ? route.abort() : route.continue())
+  await ensureQuickCaptureExpanded(page)
+  await page.getByLabel('New note title').fill('Local change')
+  await page.getByRole('button', { name: 'Close capture' }).click()
+  await expect(page.locator('.note-card')).toContainText('Local change')
+  const prompts: string[] = []
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.message())
+    if (prompts.length === 4) await dialog.accept()
+    else await dialog.dismiss()
+  })
+  await openPopover(page, 'Account menu')
+  const logOut = page.getByRole('button', { name: 'Log out' })
+  await logOut.click()
+  await expect.poll(() => prompts.length).toBe(2)
+  expect(prompts[0]).toContain('Download a local JSON backup')
+  expect(prompts[1]).toContain('Clear this account')
+  await expect(page.locator('.app-shell')).toHaveJSProperty('inert', false)
+  await expect(page.locator('.note-card')).toContainText('Local change')
+  await logOut.click()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(await page.evaluate(async () => {
+    const name = (await indexedDB.databases()).find(entry => entry.name?.startsWith('openkeep-account-'))?.name
+    if (!name) return 0
+    const db = await new Promise<IDBDatabase>(resolve => {
+      const request = indexedDB.open(name)
+      request.onsuccess = () => resolve(request.result)
+    })
+    const stores = Array.from(db.objectStoreNames)
+    const tx = db.transaction(stores)
+    const counts = await Promise.all(stores.map(store => new Promise<number>(resolve => {
+      const request = tx.objectStore(store).count()
+      request.onsuccess = () => resolve(request.result)
+    })))
+    db.close()
+    return counts.reduce((total, count) => total + count, 0)
+  })).toBe(0)
+})
+
+test('a late edit in another tab survives logout and is only synced by its own account', async ({ page }) => {
+  await signIn(page)
+  expect((await page.request.post('http://127.0.0.1:3000/test/create-account', { headers: { origin: 'http://127.0.0.1:5173' } })).ok()).toBe(true)
+  const second = await page.context().newPage()
+  await signIn(second)
+  await expect(second.locator('.sync-status')).toHaveText('Synced')
+  let release!: () => void
+  let notify!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const loggedOut = new Promise<void>(resolve => { notify = resolve })
+  await page.route('**/api/v1/auth/logout', async route => {
+    const response = await route.fetch()
+    notify()
+    await delayed
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await openPopover(page, 'Account menu')
+  await page.getByRole('button', { name: 'Log out' }).click()
+  await loggedOut
+  try {
+    await second.route('**/api/v1/notes', route => route.request().method() === 'POST' ? route.abort() : route.continue())
+    await ensureQuickCaptureExpanded(second)
+    await second.getByLabel('New note title').fill('Edited during logout')
+    await second.getByRole('button', { name: 'Close capture' }).click()
+    await expect(second.locator('.note-card')).toContainText('Edited during logout')
+    await second.close()
+    await expect.soft(page.locator('.app-shell')).toHaveJSProperty('inert', true)
+  } finally { release() }
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await expect.soft(page.getByRole('alert')).toContainText('Sign back in')
+  await page.getByLabel('Username').fill('other')
+  await page.getByLabel('Password').fill('synthetic-other-password')
+  await page.getByRole('button', { name: 'Log in', exact: true }).click()
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await expect(page.locator('.note-card')).toHaveCount(0)
+  await openPopover(page, 'Account menu')
+  await page.getByRole('button', { name: 'Log out' }).click()
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await signIn(page)
+  await expect(page.locator('.note-card')).toContainText('Edited during logout')
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+})
+
+test('a later login in another tab survives delayed cache cleanup', async ({ page }) => {
+  await signIn(page)
+  expect((await page.request.post('http://127.0.0.1:3000/test/create-account', { headers: { origin: 'http://127.0.0.1:5173' } })).ok()).toBe(true)
+  await page.evaluate(() => {
+    const keys = caches.keys.bind(caches)
+    caches.keys = async () => {
+      document.body.dataset.cleaning = 'yes'
+      await new Promise(resolve => window.addEventListener('finish-cleanup', resolve, { once: true }))
+      return keys()
+    }
+  })
+  await openPopover(page, 'Account menu')
+  await page.getByRole('button', { name: 'Log out' }).click()
+  await expect(page.locator('body')).toHaveAttribute('data-cleaning', 'yes')
+  const second = await page.context().newPage()
+  try {
+    await second.goto('/')
+    await second.getByLabel('Username').fill('other')
+    await second.getByLabel('Password').fill('synthetic-other-password')
+    await second.getByRole('button', { name: 'Log in', exact: true }).click()
+    await expect(second.locator('.sync-status')).toHaveText('Synced')
+  } finally { await page.evaluate(() => window.dispatchEvent(new Event('finish-cleanup'))) }
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  expect(await second.evaluate(() => JSON.parse(localStorage.getItem('openkeep-current-user') ?? 'null')?.username)).toBe('other')
+  await createNote(second, 'New account', 'Synced after cleanup')
+  await second.close()
+})
+
 test('keeps local notes isolated across account switches', async ({ page }) => {
   await signIn(page)
   await createNote(page, 'Martin private', 'Only Martin account')

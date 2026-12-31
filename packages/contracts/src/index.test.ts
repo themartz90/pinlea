@@ -1,6 +1,6 @@
 import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it } from 'vitest'
-import { CredentialsSchema, PreferencesSchema, routeSchemas, singlePreviewUrl } from './index'
+import { CredentialsSchema, PreferencesSchema, routeSchemas, singlePreviewUrl, validateNoteMutation } from './index'
 
 describe('API schemas', () => {
   it('rejects invalid credentials and unknown preference fields', () => {
@@ -8,6 +8,18 @@ describe('API schemas', () => {
     expect(Value.Check(PreferencesSchema, {
       theme: 'system', layout: 'masonry', density: 'comfortable', unexpected: true
     })).toBe(false)
+  })
+
+  it('counts Unicode code points in titles for creation, editing and conversion', () => {
+    const title = '📌'.repeat(1000)
+    expect(() => validateNoteMutation('create', { type: 'text', title })).not.toThrow()
+    expect(() => validateNoteMutation('update', { title })).not.toThrow()
+    expect(() => validateNoteMutation('convert', { source: 'Task', metadata: { title } })).not.toThrow()
+    expect(() => validateNoteMutation('create', { type: 'text', title: title + 'x' })).toThrow('/title')
+    expect(() => validateNoteMutation('update', { title: 'x'.repeat(1001) })).toThrow('/title')
+    expect(() => validateNoteMutation('convert', { source: 'Task', metadata: { title: title + 'x' } })).toThrow('/metadata/title')
+    expect(() => validateNoteMutation('update', { title, pinned: 'no' })).toThrow('/pinned')
+    expect(() => validateNoteMutation('create', { type: 'text', title: 12 })).toThrow('/title')
   })
 
   it('documents success, error, and idempotency contracts', () => {

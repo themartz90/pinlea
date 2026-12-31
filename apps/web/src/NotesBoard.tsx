@@ -9,15 +9,17 @@ import { BoardShell } from './BoardShell'
 import { changeChecklistItem } from './checklist'
 import { NoteCards } from './NoteCards'
 import type { ChecklistItem } from '@openkeep/content'
-import { getCapabilities, logout, updatePreferences } from './api'
+import { getCapabilities, logout } from './api'
+import { cachedUser, clearCachedUser } from './identity'
 import { noteColors } from './appearance'
 import type { Label, Note, User } from '@openkeep/contracts'
-import { deleteAccountDatabase, exportAccountDatabase, openAccountDatabase, type Conflict, type LocalDraft, type LocalNote } from './local'
+import { clearAccountAfterLogout, exportAccountDatabase, openAccountDatabase, pendingWorkBeforeLogout, type AccountDatabase, type Conflict, type LocalDraft, type LocalNote } from './local'
 import { resumeAutomaticEdits, type AutomaticPersistence } from './automaticSave'
 import { NoteEditor } from './NoteEditor'
 import { QuickCapture } from './QuickCapture'
 import { SyncManager, type SyncState } from './sync'
-import { cachedUserKey } from './identity'
+import { usePreferences } from './usePreferences'
+import { ChecklistSettings } from './ChecklistSettings'
 import { useModalFocus } from './useModalFocus'
 import { useReminderInbox } from './useReminderInbox'
 import { querySummaries, type LocalSummary } from './summaries'
@@ -53,13 +55,32 @@ type Density = 'comfortable' | 'compact'
 
 function devicePreferences(): { layout: Layout; density: Density } {
   try {
-    return { layout: 'masonry', density: 'comfortable', ...JSON.parse(localStorage.getItem('openkeep-device-preferences') ?? '{}') }
+    const saved = JSON.parse(localStorage.getItem('openkeep-device-preferences') ?? '{}')
+    return {
+      layout: saved?.layout === 'grid' || saved?.layout === 'list' ? saved.layout : 'masonry',
+      density: saved?.density === 'compact' ? 'compact' : 'comfortable'
+    }
   } catch {
     return { layout: 'masonry', density: 'comfortable' }
   }
 }
 
-export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => void }) {
+function PreservedEdits({ db, onReview }: { db: AccountDatabase; onReview: (noteId: string, key: string) => void }) {
+  const [edits, setEdits] = useState<LocalDraft[]>([])
+  useEffect(() => {
+    // Saving a draft should only update this list, even on a board with hundreds of cards.
+    const subscription = liveQuery(() => db.drafts.toArray()).subscribe(rows => {
+      setEdits(rows.filter(draft => draft.baseNote && (!draft.automatic || draft.automatic.error)))
+    })
+    return () => subscription.unsubscribe()
+  }, [db])
+  if (!edits.length) return null
+  return <div className="preserved-edits" role="group" aria-label="Edits needing attention">
+    {edits.map(draft => <button key={draft.key} type="button" onClick={() => onReview(draft.noteId, draft.key)}>Review preserved edit: {String(draft.values.title || 'Untitled')}</button>)}
+  </div>
+}
+
+export function NotesBoard({ user, cached, onLogout }: { user: User; cached: boolean; onLogout: (notice?: string) => void }) {
   const manager = useMemo(() => new SyncManager(openAccountDatabase(user.id)), [user.id])
   const automaticPersistence = useMemo<AutomaticPersistence>(() => ({
     ownBase: (note) => manager.ownEditingBase(note),
@@ -69,6 +90,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   }), [manager])
   const [mobileOpen, setMobileOpen] = useState(false)
   const [labelsOpen, setLabelsOpen] = useState(false)
+  const [labelError, setLabelError] = useState('')
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const drawer = useModalFocus<HTMLElement>(mobileOpen, () => setMobileOpen(false))
   const labelDialog = useModalFocus<HTMLElement>(labelsOpen, () => setLabelsOpen(false))
@@ -109,14 +131,9 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   const [appliedState, setAppliedState] = useState('active')
   const [selectedEpoch, setSelectedEpoch] = useState<number | string>()
   const [selectedDraft, setSelectedDraft] = useState<LocalDraft | null>(null)
-  const [drafts, setDrafts] = useState<LocalDraft[]>([])
   const [conflictOpen, setConflictOpen] = useState(false)
   const conflictDialog = useModalFocus<HTMLElement>(conflictOpen && conflicts.length > 0, () => setConflictOpen(false))
   useEffect(() => { if (!conflicts.length) setConflictOpen(false) }, [conflicts.length])
-  useEffect(() => {
-    const subscription = liveQuery(() => manager.db.drafts.toArray()).subscribe(setDrafts)
-    return () => subscription.unsubscribe()
-  }, [manager])
 
   useEffect(() => {
     const dialog = conflictDialog.current
@@ -124,11 +141,13 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   }, [conflictOpen, conflicts, conflictDialog])
   const [error, setError] = useState('')
   const [sync, setSync] = useState<SyncState>({ kind: 'saved', pending: 0 })
-  const [account, setAccount] = useState(user)
+  const preferences = usePreferences(user, cached)
+  const { account, values, pending, errors, change } = preferences
   const [device] = useState(devicePreferences)
   const [layout, setLayout] = useState<Layout>(device.layout)
   const [density, setDensity] = useState<Density>(device.density)
-  const [theme, setTheme] = useState(account.preferences.theme)
+  const [deviceError, setDeviceError] = useState(false)
+  const theme = values.theme
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
 
   useEffect(() => {
@@ -153,7 +172,10 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   }, [theme, systemDark])
 
   useEffect(() => {
-    localStorage.setItem('openkeep-device-preferences', JSON.stringify({ layout, density }))
+    try {
+      localStorage.setItem('openkeep-device-preferences', JSON.stringify({ layout, density }))
+      setDeviceError(false)
+    } catch { setDeviceError(true) }
   }, [layout, density])
 
   useEffect(() => {
@@ -182,13 +204,15 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   }, [manager])
 
   useEffect(() => {
-    manager.onStatus = setSync
+    manager.onStatus = next => setSync(current =>
+      current.kind === next.kind && current.pending === next.pending && current.message === next.message ? current : next)
     manager.start().catch((cause) => {
       setSync({ kind: navigator.onLine ? 'error' : 'offline', pending: 0, message: 'Working from this device. Sync will retry.' })
       if (!(cause instanceof TypeError)) setError(cause instanceof Error ? cause.message : 'Sync could not start.')
     })
     return () => {
-      void manager.stop()
+      // A failed in-flight write stays queued after the board is gone.
+      void manager.stop().catch(() => {})
     }
   }, [manager])
   const reminderInbox = useReminderInbox(user.id, remindersView)
@@ -204,6 +228,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   useEffect(() => { setSelectedIds(new Set()); setSelectionMode(false) }, [query, selectedLabel, colorFilter, typeFilter, mediaFilter, urlFilter, reminderFilter, archived, trashView, settingsView, remindersView])
   useEffect(() => {
     const handleKeys = (event: KeyboardEvent) => {
+      if (document.querySelector('.app-shell[inert]')) return
       if (event.key === 'Escape' && !event.defaultPrevented && !bulkRunning.current && !(event.target as HTMLElement).closest('details[open], [role="dialog"]')) {
         setSelectedIds(new Set()); setSelectionMode(false)
         return
@@ -239,38 +264,6 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
 
   function reportSyncFailure(cause: unknown) {
     setError(cause instanceof Error ? cause.message : 'Sync could not restart.')
-  }
-
-  async function changeTheme(next: 'system' | 'light' | 'dark') {
-    setTheme(next)
-    setError('')
-    try {
-      const result = await updatePreferences(account, { ...account.preferences, theme: next })
-      setAccount(result.user)
-      localStorage.setItem('openkeep-current-user', JSON.stringify(result.user))
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Theme preference could not be synced.')
-    }
-  }
-
-  async function changeSort(sort: 'manual' | 'created' | 'modified') {
-    try {
-      const result = await updatePreferences(account, { ...account.preferences, sort })
-      setAccount(result.user)
-      localStorage.setItem('openkeep-current-user', JSON.stringify(result.user))
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Sort preference could not be synced.')
-    }
-  }
-
-  async function changeChecklistPreferences(changes: { checklistMoveChecked?: boolean; checklistNewItem?: 'top' | 'bottom' | 'after-current' }) {
-    try {
-      const result = await updatePreferences(account, { ...account.preferences, ...changes })
-      setAccount(result.user)
-      localStorage.setItem('openkeep-current-user', JSON.stringify(result.user))
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Checklist preferences could not be synced.')
-    }
   }
 
   async function openNote(id: string, draftKey?: string, image?: File) {
@@ -322,9 +315,9 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     try {
       await manager.createLabel(String(form.get('labelName')))
       if (input instanceof HTMLInputElement) input.value = ''
-      setError('')
+      setLabelError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The label could not be created.')
+      setLabelError(cause instanceof Error ? cause.message : 'The label could not be created.')
     }
   }
 
@@ -342,12 +335,6 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     return () => window.removeEventListener('popstate', syncFromHistory)
   }, [])
 
-  function updateAccount(next: User) {
-    setAccount(next)
-    setTheme(next.preferences.theme)
-    localStorage.setItem(cachedUserKey, JSON.stringify(next))
-  }
-
   function startEditLabel(label: Label) {
     setRenamingLabelId(label.id)
     setRenamingLabelName(label.name)
@@ -363,9 +350,9 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     try {
       await manager.renameLabel(label, nextName)
       setRenamingLabelId(null)
-      setError('')
+      setLabelError('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The label could not be renamed.')
+      setLabelError(cause instanceof Error ? cause.message : 'The label could not be renamed.')
     }
   }
 
@@ -373,16 +360,17 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     if (!window.confirm(`Delete ${label.name} and remove it from notes?`)) return
     try {
       await manager.deleteLabel(label)
+      setLabelError('')
       if (selectedLabel === label.id) navigate('notes')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The label could not be deleted.')
+      setLabelError(cause instanceof Error ? cause.message : 'The label could not be deleted.')
     }
   }
 
   async function signOut() {
-    if (bulkRunning.current || changingIds.current.size > 0) { setError('Wait for the current note changes to finish before signing out.'); return }
-    const pending = await manager.db.outbox.count() + await manager.db.conflicts.count() + await manager.db.drafts.count()
-    if (pending > 0) {
+    if (bulkRunning.current || changingIds.current.size > 0) throw new Error('Wait for the current note changes to finish before signing out.')
+    const confirmed = await pendingWorkBeforeLogout(manager.db)
+    if (confirmed.size > 0) {
       if (window.confirm('You have unsynced work. Download a local JSON backup before logging out?')) {
         const content = await exportAccountDatabase(manager.db)
         const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
@@ -394,18 +382,26 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
       }
       if (!window.confirm('Clear this account’s local data and log out? Pending server changes have not been confirmed.')) return
     }
+    await logout()
+    // Drop this identity before cleanup. Another tab may sign in while we wait.
+    if (cachedUser()?.id === user.id) clearCachedUser()
+    let notice = ''
     try {
-      await logout()
       await manager.stop()
-      await deleteAccountDatabase(user.id)
+      if (!await clearAccountAfterLogout(manager.db, confirmed)) {
+        notice = 'New changes were saved on this device during logout. Sign back in to the same account to sync them.'
+      }
+    } catch {
+      notice = 'You’re logged out, but Pinlea couldn’t clear all local data. Sign back in to review any pending changes.'
+    }
+    try {
       if ('caches' in window) {
         const keys = await caches.keys()
         await Promise.all(keys.filter((key) => key.startsWith('openkeep-shell-')).map((key) => caches.delete(key)))
       }
-      onLogout()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not log out.')
-    }
+    } catch { notice ||= 'You’re logged out, but Pinlea couldn’t clear the offline app cache.' }
+    onLogout(notice)
+    manager.db.close()
   }
 
   const checklistIds = notes.filter((note) => note.type === 'checklist').map((note) => note.id).join(',')
@@ -450,9 +446,9 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
 
   function checkItem(summary: LocalSummary, item: ChecklistItem) {
     if (changingIds.current.has(summary.id)) return
-    setChecklists((current) => ({ ...current, [summary.id]: changeChecklistItem(current[summary.id] ?? [], item.id, { checked: !item.checked }, account.preferences.checklistMoveChecked ?? true) }))
+    setChecklists((current) => ({ ...current, [summary.id]: changeChecklistItem(current[summary.id] ?? [], item.id, { checked: !item.checked }, values.checklistMoveChecked ?? true) }))
     void boardAction(summary, async (note) => {
-      const checklist = note.checklist && changeChecklistItem(note.checklist, item.id, { checked: !item.checked }, account.preferences.checklistMoveChecked ?? true)
+      const checklist = note.checklist && changeChecklistItem(note.checklist, item.id, { checked: !item.checked }, values.checklistMoveChecked ?? true)
       if (checklist) await manager.save(note, { checklist }, crypto.randomUUID())
     }).then(async (saved) => {
       if (!saved) {
@@ -471,9 +467,12 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
   const commonLabels = labels.filter(label => selectedNotes.length > 0 && selectedNotes.every(note => note.labelIds.includes(label.id))).map(label => label.id)
   const mixedLabels = labels.filter(label => !commonLabels.includes(label.id) && selectedNotes.some(note => note.labelIds.includes(label.id))).map(label => label.id)
   const allPinned = selectedNotes.length > 0 && selectedNotes.every(note => note.pinned)
-  const pinned = notes.filter((note) => note.pinned)
-  const others = notes.filter((note) => !note.pinned)
-  const manualContext = (account.preferences.sort ?? 'manual') === 'manual' && !query.trim() && !selectedLabel && !colorFilter && !typeFilter && !mediaFilter && !urlFilter && !reminderFilter && !trashView
+  const pinned = useMemo(() => notes.filter(note => note.pinned), [notes])
+  const others = useMemo(() => notes.filter(note => !note.pinned), [notes])
+  const labelHeading = !query && selectedLabel ? labels.find(label => label.id === selectedLabel)?.name : undefined
+  const filtered = Boolean(selectedLabel || colorFilter || typeFilter || mediaFilter || urlFilter || reminderFilter)
+  const searching = Boolean(query.trim() || filtered)
+  const manualContext = (account.preferences.sort ?? 'manual') === 'manual' && !searching && !trashView
   const conflict = conflicts[0]
   const resolvedTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme
   const shareData = (() => {
@@ -487,53 +486,62 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     if (bulkRunning.current) return
     setArchived(view === 'archive'); setTrashView(view === 'trash'); setRemindersView(view === 'reminders'); setSettingsView(view === 'settings'); setSelectedLabel(label); setMobileOpen(false)
     const nextPath = boardLocationPath(view, label)
-    if (window.location.pathname !== nextPath) window.history.pushState(null, '', nextPath)
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath)
+      window.scrollTo(0, 0)
+    }
   }
   const navigation = <>
     <button disabled={bulkBusy} title="Notes" className={!archived && !trashView && !remindersView && !settingsView && !selectedLabel ? 'active' : ''} onClick={() => navigate('notes')}><IconBulb aria-hidden="true" /><span>Notes</span></button>
     <button disabled={bulkBusy} title="Reminders" className={remindersView ? 'active' : ''} onClick={() => navigate('reminders')}><IconBell aria-hidden="true" /><span>Reminders</span></button>
-    {labels.length > 0 && <div className="sidebar-labels">{labels.map((label) => <button key={label.id} disabled={bulkBusy} title={label.name} data-label-id={label.id} className={selectedLabel === label.id ? 'active label-name' : 'label-name'} aria-pressed={selectedLabel === label.id} onClick={() => navigate('notes', label.id)}><IconTag aria-hidden="true" /><span>{label.name}</span></button>)}</div>}
-    <button title="Edit labels" onClick={() => { setMobileOpen(false); setLabelsOpen(true) }}><IconPencil aria-hidden="true" /><span>Edit labels</span></button>
+    {labels.length > 0 && <div className="sidebar-labels">{labels.map((label) => <button key={label.id} disabled={bulkBusy}
+      title={`${label.name} (label)`} aria-label={`${label.name} (label)`} data-label-id={label.id}
+      className={selectedLabel === label.id ? 'active label-name' : 'label-name'} aria-pressed={selectedLabel === label.id}
+      onClick={() => navigate('notes', label.id)}><IconTag aria-hidden="true" /><span>{label.name}</span></button>)}</div>}
+    <button title="Edit labels" onClick={() => { setMobileOpen(false); setLabelError(''); setRenamingLabelId(null); setLabelsOpen(true) }}><IconPencil aria-hidden="true" /><span>Edit labels</span></button>
     <div className="nav-divider" />
     <button disabled={bulkBusy} title="Archive" className={archived ? 'active' : ''} onClick={() => navigate('archive')}><IconArchive aria-hidden="true" /><span>Archive</span></button>
     <button disabled={bulkBusy} title="Trash" className={trashView ? 'active' : ''} onClick={() => navigate('trash')}><IconTrash aria-hidden="true" /><span>Trash</span></button>
     <button disabled={bulkBusy} title="Settings" className={settingsView ? 'active' : ''} onClick={() => navigate('settings')}><IconSettings aria-hidden="true" /><span>Settings</span></button>
   </>
   const viewOptions = <>
-            <div className="icon-group" role="group" aria-label="Board layout">
-              <button type="button" aria-label="Masonry view" aria-pressed={layout === 'masonry'} onClick={() => setLayout('masonry')}><IconLayoutList aria-hidden="true" /></button>
-              <button type="button" aria-label="Aligned grid view" aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')}><IconLayoutGrid aria-hidden="true" /></button>
-              <button type="button" aria-label="List view" aria-pressed={layout === 'list'} onClick={() => setLayout('list')}><IconList aria-hidden="true" /></button>
-            </div>
-            <div className="icon-group" role="group" aria-label="Card density">
-              <button type="button" aria-pressed={density === 'comfortable'} onClick={() => setDensity('comfortable')}>Comfortable</button>
-              <button type="button" aria-pressed={density === 'compact'} onClick={() => setDensity('compact')}>Compact</button>
-            </div>
-            <details className="checklist-settings">
-              <summary>Checklist settings</summary>
-              <label><input type="checkbox" checked={account.preferences.checklistMoveChecked ?? true} onChange={(event) => void changeChecklistPreferences({ checklistMoveChecked: event.target.checked })} />Move checked items down</label>
-              <label>New items<select value={account.preferences.checklistNewItem ?? 'bottom'} onChange={(event) => void changeChecklistPreferences({ checklistNewItem: event.target.value as 'top' | 'bottom' | 'after-current' })}>
-                <option value="bottom">At the bottom</option><option value="top">At the top</option><option value="after-current">After current item</option>
-              </select></label>
-            </details>
-            <div className="icon-group" role="group" aria-label="Theme">
-              <button type="button" aria-label="System theme" aria-pressed={theme === 'system'} onClick={() => void changeTheme('system')}><IconDeviceDesktop aria-hidden="true" /></button>
-              <button type="button" aria-label="Light theme" aria-pressed={theme === 'light'} onClick={() => void changeTheme('light')}><IconSun aria-hidden="true" /></button>
-              <button type="button" aria-label="Dark theme" aria-pressed={theme === 'dark'} onClick={() => void changeTheme('dark')}><IconMoon aria-hidden="true" /></button>
-            </div>
-
+    <div className="icon-group" role="group" aria-label="Board layout">
+      <button type="button" aria-label="Masonry view" aria-pressed={layout === 'masonry'} onClick={() => setLayout('masonry')}><IconLayoutList aria-hidden="true" />Masonry</button>
+      <button type="button" aria-label="Aligned grid view" aria-pressed={layout === 'grid'} onClick={() => setLayout('grid')}><IconLayoutGrid aria-hidden="true" />Grid</button>
+      <button type="button" aria-label="List view" aria-pressed={layout === 'list'} onClick={() => setLayout('list')}><IconList aria-hidden="true" />List</button>
+    </div>
+    <div className="icon-group" role="group" aria-label="Card density">
+      <button type="button" aria-pressed={density === 'comfortable'} onClick={() => setDensity('comfortable')}>Comfortable</button>
+      <button type="button" aria-pressed={density === 'compact'} onClick={() => setDensity('compact')}>Compact</button>
+    </div>
+    {deviceError && <p className="error" role="alert">Your browser couldn’t save the layout and density. They’ll only apply in this tab.</p>}
+    <div className="icon-group" role="group" aria-label="Theme">
+      <button type="button" aria-label="System theme" aria-pressed={theme === 'system'} disabled={!!pending.theme} onClick={() => change('theme', 'system')}><IconDeviceDesktop aria-hidden="true" />System</button>
+      <button type="button" aria-label="Light theme" aria-pressed={theme === 'light'} disabled={!!pending.theme} onClick={() => change('theme', 'light')}><IconSun aria-hidden="true" />Light</button>
+      <button type="button" aria-label="Dark theme" aria-pressed={theme === 'dark'} disabled={!!pending.theme} onClick={() => change('theme', 'dark')}><IconMoon aria-hidden="true" />Dark</button>
+    </div>
+    {errors.theme && <p className="error" role="alert">{errors.theme}</p>}
+    <section aria-labelledby="quick-checklists">
+      <h2 id="quick-checklists">Checklist settings</h2>
+      <ChecklistSettings controls={preferences} />
+    </section>
   </>
   const syncStatus = <span className={`sync-status ${sync.kind}`} role="status">{sync.kind === 'syncing' ? 'Syncing' : sync.kind === 'synced' ? (sync.pending > 0 ? 'Waiting to sync' : 'Synced') : sync.kind === 'saved' ? 'Saved on this device' : sync.kind === 'auth-required' ? 'Login required' : sync.kind === 'offline' ? 'Offline' : 'Sync needs attention'}{sync.pending > 0 ? ` · ${sync.pending} pending` : ''}</span>
   return <>
-    <BoardShell displayName={account.displayName} query={query} onSearch={(next) => { if (bulkRunning.current) return; setQuery(next); setRemindersView(false); setSettingsView(false) }}
-      onSync={() => void manager.catchUp().then(() => manager.flush()).catch(reportSyncFailure)} onSettings={() => navigate('settings')} onShortcuts={() => setShortcutsOpen(true)} onLogout={() => void signOut()}
-      navigation={navigation} viewOptions={viewOptions} syncStatus={syncStatus} mobileOpen={mobileOpen} onMobileOpen={setMobileOpen} drawerRef={drawer}>
+    <BoardShell displayName={account.displayName} query={query} onSearch={(next) => { if (bulkRunning.current) return; if (settingsView || remindersView) navigate('notes'); setQuery(next) }}
+      onSync={() => manager.retry()} onSettings={() => navigate('settings')} onShortcuts={() => setShortcutsOpen(true)} onLogout={signOut}
+      navigation={navigation} viewOptions={viewOptions} syncStatus={<>
+        {syncStatus}
+        {!preferences.cached && <p className="error" role="alert">Your browser couldn’t save the latest account details. You may need to go online to reopen Pinlea.</p>}
+      </>} mobileOpen={mobileOpen} onMobileOpen={setMobileOpen} drawerRef={drawer}>
         <main className="board" data-search-query={appliedQuery} data-search-state={appliedState}>
-          {settingsView ? <Suspense fallback={<div className="settings-page workspace-page"><h1>Settings</h1><p role="status">Loading settings…</p></div>}><SettingsPanel user={account} onUserChange={updateAccount} /></Suspense> : remindersView ? <Suspense fallback={<div className="reminders-page workspace-page"><h1>Reminders</h1><p role="status">Loading reminders…</p></div>}><RemindersPanel accountId={user.id} {...reminderInbox} /></Suspense> : <>
+          {settingsView ? <Suspense fallback={<div className="settings-page workspace-page"><h1>Settings</h1><p role="status">Loading settings…</p></div>}><SettingsPanel preferences={preferences} /></Suspense> : remindersView ? <Suspense fallback={<div className="reminders-page workspace-page"><h1>Reminders</h1><p role="status">Loading reminders…</p></div>}><RemindersPanel accountId={user.id} {...reminderInbox} /></Suspense> : <>
           <div className="board-context">
-            <h1>{query ? 'Search' : selectedLabel ? labels.find((label) => label.id === selectedLabel)?.name : trashView ? 'Trash' : archived ? 'Archive' : 'Notes'}</h1>
+            {labelHeading
+              ? <h1 className="label-heading" aria-label={`${labelHeading} (label)`}><IconTag aria-hidden="true" /><span>{labelHeading}</span></h1>
+              : <h1>{query ? 'Search' : selectedLabel ? 'Label' : trashView ? 'Trash' : archived ? 'Archive' : 'Notes'}</h1>}
             <div className="board-tools"><button type="button" className="selection-entry" disabled={bulkBusy} aria-pressed={selectionMode || selectedIds.size > 0} onClick={() => { setSelectionMode(!(selectionMode || selectedIds.size > 0)); setSelectedIds(new Set()) }}>Select</button>
-              <label className="sort-field"><span className="sr-only">Sort</span><select aria-label="Sort notes" value={account.preferences.sort ?? 'manual'} onChange={(event) => void changeSort(event.target.value as 'manual' | 'created' | 'modified')}><option value="manual">Manual order</option><option value="modified">Last modified</option><option value="created">Date created</option></select></label>
+              <label className="sort-field"><span className="sr-only">Sort</span><select aria-label="Sort notes" value={values.sort ?? 'manual'} disabled={!!pending.sort} onChange={(event) => change('sort', event.target.value as 'manual' | 'created' | 'modified')}><option value="manual">Manual order</option><option value="modified">Last modified</option><option value="created">Date created</option></select></label>
               <details className="popover filter-popover"><summary className="icon-button" aria-label="Filter notes" title="Filter notes"><IconAdjustmentsHorizontal aria-hidden="true" /></summary><div className="popover-panel filter-controls"><h2>Filter notes</h2>
             <select aria-label="Color filter" value={colorFilter} onChange={(event) => setColorFilter(event.target.value)}>
               <option value="">All colors</option>
@@ -554,11 +562,15 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
               </div></details>
             </div>
           </div>
-          {(selectedLabel || colorFilter || typeFilter || mediaFilter || urlFilter || reminderFilter) && <button className="filter-reset" type="button" onClick={() => { setSelectedLabel(''); setColorFilter(''); setTypeFilter(''); setMediaFilter(''); setUrlFilter(''); setReminderFilter('') }}>Clear filters</button>}
+          {filtered && <button className="filter-reset" type="button" onClick={() => {
+            if (selectedLabel) navigate('notes')
+            setColorFilter(''); setTypeFilter(''); setMediaFilter(''); setUrlFilter(''); setReminderFilter('')
+          }}>Clear filters</button>}
           <p id="reorder-help" className="sr-only">In manual order, drag the note body. On touch screens, hold the body first. Focus the note body and use Alt plus Up or Down to reorder by keyboard. Notes stay in their pinned or unpinned section.</p>
+          {errors.sort && <p role="alert" className="error">{errors.sort}</p>}
           {!manualContext && !trashView && notes.length > 1 && <p className="order-hint">{(account.preferences.sort ?? 'manual') !== 'manual' ? 'Choose Manual order to rearrange notes.' : 'Clear search and filters to rearrange notes.'}</p>}
           {query && sync.kind === 'offline' && <p className="sync-message">Searching this device’s downloaded notes.</p>}
-          {sync.message && <p className={`sync-message ${sync.kind}`} role="status">{sync.message} {sync.kind !== 'auth-required' && <button type="button" onClick={() => void manager.catchUp().then(() => manager.flush()).catch(() => manager.start()).catch(reportSyncFailure)}>Retry sync</button>}</p>}
+          {sync.message && <p className={`sync-message ${sync.kind}`} role="status">{sync.message} {sync.kind !== 'auth-required' && <button type="button" onClick={() => manager.retry()}>Retry sync</button>}</p>}
           {conflict && <section className="conflict-banner" role="alert">
             <strong>A note needs your decision</strong>
             <p>Both the device draft and server version are preserved.</p>
@@ -580,7 +592,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
             {trashView && <button type="button" disabled={bulkBusy || selectedIds.size === 0} onClick={() => void bulk('purge')}>Purge</button>}
           </div>}
           {!archived && !trashView && <QuickCapture
-            editorProps={{ theme: resolvedTheme, labels, onCreateLabel: name => manager.createLabel(name), checklistSettings: { moveChecked: account.preferences.checklistMoveChecked ?? true, newItem: account.preferences.checklistNewItem ?? 'bottom' },
+            editorProps={{ theme: resolvedTheme, labels, onCreateLabel: name => manager.createLabel(name), checklistSettings: preferences,
               onSave: async (note, input, key, draft) => { await manager.save(note, input, key, draft) },
               onSaveCopy: (note, input, key, draft, intent) => manager.saveRecoveryCopy(note, input, key, draft, intent),
               onConvert: (note, source, key, draft, metadata) => manager.convert(note, source, key, draft, metadata),
@@ -602,24 +614,22 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
               const epoch = (await manager.db.meta.get('sync'))?.epoch
               setInitialImage(file); setSelectedDraft(null); setSelectedEpoch(epoch); setSelected(note)
             }}
-            onCreated={() => {}} />}
-          {drafts.some((draft) => draft.baseNote && (!draft.automatic || draft.automatic.error)) && <div aria-label="Edits needing attention">
-            {drafts.filter((draft) => draft.baseNote && (!draft.automatic || draft.automatic.error)).map((draft) => <button key={draft.key} type="button" onClick={() => void openNote(draft.noteId, draft.key)}>Review preserved edit: {String(draft.values.title || 'Untitled')}</button>)}
-          </div>}
-          {error && <p className="error" role="alert">{error} <span className="board-error-actions"><button type="button" onClick={() => void manager.start().catch(reportSyncFailure)}>Retry</button><button type="button" onClick={() => setError('')}>Dismiss</button></span></p>}
+            onCreated={note => manager.captureClosed(note)} />}
+          <PreservedEdits db={manager.db} onReview={openNote} />
+          {error && <p className="error" role="alert">{error} <span className="board-error-actions"><button type="button" onClick={() => setError('')}>Dismiss</button></span></p>}
           {notes.length === 0 ? (
             <section className="empty-state">
-              <h2>{trashView ? 'Trash is empty' : archived ? 'No archived notes' : 'No notes yet'}</h2>
-              <p>{trashView ? 'Deleted notes can be restored until the retention window expires.' : archived ? 'Archived notes will appear here.' : 'Capture a thought above. It is saved on this device immediately, then synced.'}</p>
+              <h2>{searching ? 'No matching notes' : trashView ? 'Trash is empty' : archived ? 'No archived notes' : 'No notes yet'}</h2>
+              <p>{searching ? 'Try another search or clear the filters.' : trashView ? 'Deleted notes can be restored until the retention window expires.' : archived ? 'Archived notes will appear here.' : 'Capture a thought above. It is saved on this device immediately, then synced.'}</p>
             </section>
           ) : (
             <div className="notes-groups">
-              {pinned.length > 0 && <section><h2 className="section-label">Pinned</h2><NoteCards selectionMode={selectionMode || selectedIds.size > 0} onCreateAndApplyLabel={createCardLabel} onCreateLabel={name => manager.createLabel(name)} onLabel={(summary, id, checked) => boardAction(summary, note => manager.save(note, { labelIds: checked ? [...new Set([...note.labelIds, id])] : note.labelIds.filter(value => value !== id) }, crypto.randomUUID()))} activeCard={activeCard} onActivate={setActiveCard} linkPreviews={account.preferences.linkPreviews === true} notes={pinned} layout={layout} density={density} theme={resolvedTheme} selectedIds={selectedIds} checklists={checklists} labels={labels} manual={manualContext} moveChecked={account.preferences.checklistMoveChecked ?? true} busyIds={busyIds}
+              {pinned.length > 0 && <section><h2 className="section-label">Pinned</h2><NoteCards selectionMode={selectionMode || selectedIds.size > 0} onCreateAndApplyLabel={createCardLabel} onCreateLabel={name => manager.createLabel(name)} onLabel={(summary, id, checked) => boardAction(summary, note => manager.save(note, { labelIds: checked ? [...new Set([...note.labelIds, id])] : note.labelIds.filter(value => value !== id) }, crypto.randomUUID()))} activeCard={activeCard} onActivate={setActiveCard} linkPreviews={account.preferences.linkPreviews === true} notes={pinned} layout={layout} density={density} theme={resolvedTheme} selectedIds={selectedIds} checklists={checklists} labels={labels} manual={manualContext} moveChecked={values.checklistMoveChecked ?? true} busyIds={busyIds}
                 onOpen={(id) => void openNote(id)} onImage={(id, image) => void openNote(id, undefined, image)} onSelect={selectNote}
                 onCheck={checkItem}
                 onChange={(summary, changes) => void boardAction(summary, (note) => manager.save(note, changes, crypto.randomUUID()))}
                 onTrash={(summary) => void boardAction(summary, (note) => manager.trash(note, crypto.randomUUID()))} onMove={moveCard} /></section>}
-              {others.length > 0 && <section>{pinned.length > 0 && <h2 className="section-label">Others</h2>}<NoteCards selectionMode={selectionMode || selectedIds.size > 0} onCreateAndApplyLabel={createCardLabel} onCreateLabel={name => manager.createLabel(name)} onLabel={(summary, id, checked) => boardAction(summary, note => manager.save(note, { labelIds: checked ? [...new Set([...note.labelIds, id])] : note.labelIds.filter(value => value !== id) }, crypto.randomUUID()))} activeCard={activeCard} onActivate={setActiveCard} linkPreviews={account.preferences.linkPreviews === true} notes={others} layout={layout} density={density} theme={resolvedTheme} selectedIds={selectedIds} checklists={checklists} labels={labels} manual={manualContext} moveChecked={account.preferences.checklistMoveChecked ?? true} busyIds={busyIds}
+              {others.length > 0 && <section>{pinned.length > 0 && <h2 className="section-label">Others</h2>}<NoteCards selectionMode={selectionMode || selectedIds.size > 0} onCreateAndApplyLabel={createCardLabel} onCreateLabel={name => manager.createLabel(name)} onLabel={(summary, id, checked) => boardAction(summary, note => manager.save(note, { labelIds: checked ? [...new Set([...note.labelIds, id])] : note.labelIds.filter(value => value !== id) }, crypto.randomUUID()))} activeCard={activeCard} onActivate={setActiveCard} linkPreviews={account.preferences.linkPreviews === true} notes={others} layout={layout} density={density} theme={resolvedTheme} selectedIds={selectedIds} checklists={checklists} labels={labels} manual={manualContext} moveChecked={values.checklistMoveChecked ?? true} busyIds={busyIds}
                 onOpen={(id) => void openNote(id)} onImage={(id, image) => void openNote(id, undefined, image)} onSelect={selectNote}
                 onCheck={checkItem}
                 onChange={(summary, changes) => void boardAction(summary, (note) => manager.save(note, changes, crypto.randomUUID()))}
@@ -632,7 +642,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
     </BoardShell>
       {labelsOpen && <div className="modal-backdrop" onClick={(event) => { if (event.currentTarget === event.target) setLabelsOpen(false) }}><section ref={labelDialog} className="labels-dialog" role="dialog" aria-modal="true" aria-labelledby="labels-title"><div className="editor-header"><h2 id="labels-title">Edit labels</h2><button type="button" className="icon-button" aria-label="Close labels" onClick={() => setLabelsOpen(false)}><IconX aria-hidden="true" /></button></div>
           <div className="label-nav">
-            <div className="label-heading"><span>Labels</span><button type="button" onClick={() => navigate('notes')} aria-pressed={!selectedLabel}>All</button></div>
+            <div className="label-heading"><span>Labels</span><button type="button" onClick={() => { navigate('notes'); setLabelsOpen(false) }} aria-pressed={!selectedLabel}>All</button></div>
             {labels.map((label) => <div className="label-row" key={label.id}>
               {renamingLabelId === label.id ? (
                 <form className="label-rename-form" onSubmit={(event) => void saveEditLabel(event, label)}>
@@ -641,7 +651,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
                   <button type="button" onClick={() => setRenamingLabelId(null)}>Cancel</button>
                 </form>
               ) : <>
-                <button type="button" className="label-name" data-label-id={label.id} onClick={() => navigate('notes', label.id)} aria-pressed={selectedLabel === label.id}>{label.name}</button>
+                <button type="button" className="label-name" data-label-id={label.id} onClick={() => { navigate('notes', label.id); setLabelsOpen(false) }} aria-pressed={selectedLabel === label.id}>{label.name}</button>
                 <button type="button" aria-label={`Rename ${label.name}`} onClick={() => startEditLabel(label)}>Rename</button>
                 <button type="button" aria-label={`Delete ${label.name}`} onClick={() => void removeLabel(label)}>Delete</button>
               </>}
@@ -651,6 +661,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
               <input id="label-name" name="labelName" required maxLength={80} />
               <button type="submit">Add label</button>
             </form>
+            {labelError && <p className="error" role="alert">{labelError}</p>}
           </div>
 
       </section></div>}
@@ -667,10 +678,7 @@ export function NotesBoard({ user, onLogout }: { user: User; onLogout: () => voi
         recovered={selectedDraft}
         labels={labels}
         onCreateLabel={name => manager.createLabel(name)}
-        checklistSettings={{
-          moveChecked: account.preferences.checklistMoveChecked ?? true,
-          newItem: account.preferences.checklistNewItem ?? 'bottom'
-        }}
+        checklistSettings={preferences}
         onClose={() => { setSelected(null); setInitialImage(undefined) }}
         onSave={async (note, input, key, draft) => { await manager.save(note, input, key, draft) }}
         onSaveCopy={(note, input, key, draft, intent) => manager.saveRecoveryCopy(note, input, key, draft, intent)}

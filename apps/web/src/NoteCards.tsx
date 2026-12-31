@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NotePreviewText } from './NotePreviewText'
 import { singlePreviewUrl } from '@openkeep/contracts'
 import { LinkPreviewCard } from './LinkPreviewCard'
@@ -27,6 +27,37 @@ type Props = {
   onMove: (note: LocalSummary, target: LocalSummary, direction: 'before' | 'after') => unknown
 }
 
+function ChecklistPreview({ items, aligned, grouped, disabled, onCheck, onOpen }: {
+  items: ChecklistItem[]; aligned: boolean; grouped: boolean; disabled: boolean
+  onCheck: (item: ChecklistItem) => void; onOpen: () => void
+}) {
+  const list = useRef<HTMLDivElement>(null)
+  const [rows, setRows] = useState(10)
+  useLayoutEffect(() => {
+    if (!aligned) return
+    const element = list.current!
+    // Reserve a row for the remaining count. Clipped inputs must not be tab stops.
+    const measure = () => {
+      const height = parseFloat(getComputedStyle(element).gridAutoRows)
+      setRows(Math.floor(element.clientHeight / height))
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    measure()
+    return () => observer.disconnect()
+  }, [aligned])
+  const limit = aligned ? Math.max(0, Math.min(9, items.length > rows ? rows - 1 : rows)) : 9
+  const remaining = items.length - limit
+  return <div ref={list} className="card-checklist">
+    {items.slice(0, limit).map((item, index) => <label key={item.id} className={`${item.checked ? 'checked' : ''} ${item.parentId ? 'nested' : ''} ${grouped && item.checked && !items[index - 1]?.checked ? 'completed-first' : ''}`}>
+      <input type="checkbox" aria-label={`Check ${item.text || 'item'}`} checked={item.checked} disabled={disabled} onChange={() => onCheck(item)} /><span>{item.text || 'Empty item'}</span>
+    </label>)}
+    {remaining > 0 && <button type="button" className="checklist-more" onClick={onOpen}>
+      {limit ? `+${remaining} more` : remaining} {remaining === 1 ? 'item' : 'items'}
+    </button>}
+  </div>
+}
+
 export function NoteCards(props: Props) {
   const selecting = props.selectionMode
   const imageInput = useRef<HTMLInputElement>(null)
@@ -48,15 +79,32 @@ export function NoteCards(props: Props) {
   useLayoutEffect(() => {
     const element = grid.current
     if (!element || props.layout !== 'masonry') return
-    function measure(card: Element) {
-      const gap = Number.parseFloat(getComputedStyle(element!).getPropertyValue('--note-gap')) || 16
-      const wrapper = card.parentElement
-      if (wrapper) wrapper.style.setProperty('--masonry-span', String(Math.ceil(card.getBoundingClientRect().height + gap)))
+    // Measure the whole batch before writing spans. One resized card can move
+    // its neighbours into columns with slightly different widths.
+    const measure = (rows: Iterable<Element>) => {
+      const gap = Number.parseFloat(getComputedStyle(element).getPropertyValue('--note-gap')) || 16
+      const sizes = Array.from(rows, card => ({
+        wrapper: card.parentElement, span: String(Math.ceil(card.getBoundingClientRect().height + gap))
+      }))
+      for (const { wrapper, span } of sizes) {
+        if (wrapper && wrapper.style.getPropertyValue('--masonry-span') !== span) wrapper.style.setProperty('--masonry-span', span)
+      }
     }
     const cards = element.querySelectorAll('.note-card')
-    const observer = new ResizeObserver((entries) => entries.forEach((entry) => measure(entry.target)))
-    cards.forEach((card) => { measure(card); observer.observe(card) })
-    return () => observer.disconnect()
+    const resized = new Set<Element>()
+    let frame = 0
+    const observer = new ResizeObserver(entries => {
+      entries.forEach(entry => resized.add(entry.target))
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        measure(resized)
+        resized.clear()
+      })
+    })
+    measure(cards)
+    cards.forEach(card => observer.observe(card))
+    return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [props.layout, props.notes, props.density])
 
   function step(note: LocalSummary, direction: 'before' | 'after') {
@@ -92,16 +140,13 @@ export function NoteCards(props: Props) {
           <button type="button" className="note-open" aria-describedby={props.manual && !selecting ? 'reorder-help' : undefined} onKeyDown={event => { if (props.manual && !selecting && event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); step(note, event.key === 'ArrowUp' ? 'before' : 'after') } }} onClick={event => openNote(note.id, event.detail)}>
             <span className="sr-only">Open </span>
             {note.title && <span className="card-title">{note.title}</span>}
-            {!note.title && note.type === 'checklist' && items.length > 0 && <span className="card-caption">{note.checklistTotal} items</span>}
-            {note.type === 'text' && <NotePreviewText text={note.plainText || (note.attachmentIds.length ? '' : 'Empty note')} truncated={note.previewTruncated ?? note.plainText.length >= 360} />}
+            {!note.title && note.type === 'checklist' && items.length > 0 && <span className="card-caption">{note.checklistTotal} {note.checklistTotal === 1 ? 'item' : 'items'}</span>}
+            {note.type === 'text' && <NotePreviewText aligned={props.layout === 'grid'} text={note.plainText || (note.attachmentIds.length ? '' : 'Empty note')} truncated={note.previewTruncated ?? note.plainText.length >= 360} />}
             {note.type === 'checklist' && !items.length && <span className="card-text">{note.checklistTotal ? note.plainText : 'Empty checklist'}</span>}
           </button>
-          {note.type === 'checklist' && items.length > 0 && <div className="card-checklist">
-            {orderedItems.slice(0, 9).map((item, index) => <label key={item.id} className={`${item.checked ? 'checked' : ''} ${item.parentId ? 'nested' : ''} ${props.moveChecked && item.checked && !orderedItems[index - 1]?.checked ? 'completed-first' : ''}`}>
-              <input type="checkbox" aria-label={`Check ${item.text || 'item'}`} checked={item.checked} disabled={busy || note.trashed || selecting} onChange={() => props.onCheck(note, item)} /><span>{item.text || 'Empty item'}</span>
-            </label>)}
-            {items.length > 9 && <button type="button" className="checklist-more" onClick={event => openNote(note.id, event.detail)}>+{items.length - 9} more items</button>}
-          </div>}
+          {note.type === 'checklist' && items.length > 0 && <ChecklistPreview items={orderedItems}
+            aligned={props.layout === 'grid'} grouped={props.moveChecked} disabled={busy || note.trashed || selecting}
+            onCheck={item => props.onCheck(note, item)} onOpen={() => props.onOpen(note.id)} />}
           {(note.labelIds.length > 0 || note.hasReminder || note.audioAttachmentId) && <div className="card-chips">
             {note.labelIds.map((id) => <span key={id}>{props.labels.find((label) => label.id === id)?.name ?? 'Label'}</span>)}
             {note.hasReminder && <span>Reminder</span>}{note.audioAttachmentId && <span>Audio</span>}

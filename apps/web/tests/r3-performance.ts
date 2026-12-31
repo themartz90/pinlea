@@ -1,5 +1,5 @@
 import { chromium, expect, type Page } from '@playwright/test'
-import { ensureQuickCaptureExpanded, openPopover } from './ux1-helpers'
+import { ensureQuickCaptureExpanded, navigateTo, openPopover } from './ux1-helpers'
 import { createServer, request as httpRequest } from 'node:http'
 import { writeFile, mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -38,9 +38,22 @@ async function proxy() {
 async function instrument(page: Page) {
   const instrumentation = () => {
     delete Object.getPrototypeOf(navigator).serviceWorker
-    const record = { input: [] as number[], drafts: [] as number[], commits: {} as Record<string, number>, visible: {} as Record<string, number>, target: '', inputs: {} as Record<string, number>, searchId: 0, searchExpectedHasResults: true, searchExpectedState: 'active', searchCurrent: null as null | { id: number; query: string; state: string; started: number; expectedHasResults: boolean }, searchFinishedById: {} as Record<number, number>, searchFrameScheduled: {} as Record<number, boolean> }
+    const record = { boardFrame: 0, input: [] as number[], drafts: [] as number[], commits: {} as Record<string, number>, visible: {} as Record<string, number>, target: '', inputs: {} as Record<string, number>, searchId: 0, searchExpectedHasResults: true, searchExpectedState: 'active', searchCurrent: null as null | { id: number; query: string; state: string; started: number; expectedHasResults: boolean }, searchFinishedById: {} as Record<number, number>, searchFrameScheduled: {} as Record<number, boolean> }
     Object.assign(window, { r3Metrics: record })
     const time = () => performance.timeOrigin + performance.now()
+    // Record the frame in the browser. Playwright's visibility poll can return
+    // several hundred milliseconds after the first usable card has appeared.
+    const measureBoard = () => {
+      const open = document.querySelector<HTMLButtonElement>('.note-card .note-open:not(:disabled)')
+      if (open && !open.closest('[inert]') && open.checkVisibility()) {
+        record.boardFrame = performance.now()
+        return
+      }
+      requestAnimationFrame(measureBoard)
+    }
+    requestAnimationFrame(measureBoard)
+    type ProbeNode = { text?: string; content?: ProbeNode[] }
+    const probeText = (node: ProbeNode): string => node.text ?? node.content?.map(probeText).join('') ?? ''
     document.addEventListener('input', (event) => {
       const input = event.target as HTMLInputElement
       if (!['New note title', 'New note text', 'Search notes'].includes(input.getAttribute('aria-label') ?? '') && input.type !== 'search') return
@@ -48,22 +61,27 @@ async function instrument(page: Page) {
       if (input.type === 'search') {
         const id = ++record.searchId
         record.searchCurrent = { id, query: input.value, state: record.searchExpectedState, started, expectedHasResults: record.searchExpectedHasResults }
+        return
       }
       const title = document.querySelector<HTMLInputElement>('[aria-label="New note title"]')?.value ?? ''
-      const body = document.querySelector<HTMLTextAreaElement>('[aria-label="New note text"]')?.value ?? ''
+      const editor = document.querySelector<HTMLElement>('[aria-label="New note text"]')
+      const body = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent ?? ''
       record.inputs[JSON.stringify([title, body])] = started
       requestAnimationFrame(() => record.input.push(time() - started))
     }, true)
     for (const method of ['put', 'add'] as const) {
       const original = IDBObjectStore.prototype[method]
       IDBObjectStore.prototype[method] = function (...args) {
-        const value = args[0] as { revision?: number; title?: string; values?: { title?: string; body?: string } }
+        const value = args[0] as { revision?: number; title?: string; automatic?: { kind?: string }
+          values?: { title?: string; sourceMode?: boolean; sourceDraft?: string; richDocument?: { document: ProbeNode } } }
         if (this.name === 'notes' && value.revision === 0 && value.title?.startsWith('syncprobe')) {
           const title = value.title
           this.transaction.addEventListener('complete', () => { record.commits[title] ??= time() }, { once: true })
         }
-        if (this.name === 'drafts' && value.values && 'body' in value.values) {
-          const started = record.inputs[JSON.stringify([value.values.title ?? '', value.values.body ?? ''])]
+        if (this.name === 'drafts' && value.automatic?.kind === 'capture' && value.values) {
+          const draft = value.values
+          const body = draft.sourceMode ? draft.sourceDraft : draft.richDocument && probeText(draft.richDocument.document)
+          const started = record.inputs[JSON.stringify([draft.title ?? '', body])]
           if (started) this.transaction.addEventListener('complete', () => record.drafts.push(time() - started), { once: true })
         }
         return original.apply(this, args)
@@ -308,14 +326,17 @@ for (const profile of ['native', 'wan100ms'] as const) {
     await expect(page.locator('.sync-status')).toHaveText('Synced', { timeout: 120_000 })
   }
   const warm: number[] = []
+  const warmFrame: number[] = []
   for (let index = 0; index < iterations; index += 1) {
     const start = performance.now()
     await local.reload()
     await local.locator('.note-card').first().waitFor({ state: 'visible' })
     warm.push(performance.now() - start)
+    const frame = await local.waitForFunction(() => (window as unknown as { r3Metrics: { boardFrame: number } }).r3Metrics.boardFrame)
+    warmFrame.push(await frame.jsonValue())
   }
   await expect(local.locator('.sync-status')).toHaveText('Synced')
-  console.log(JSON.stringify({ phase: 'board', profile, cold, warm: summary(warm) }))
+  console.log(JSON.stringify({ phase: 'board', profile, cold, warm: summary(warm), firstUsableCard: summary(warmFrame) }))
   const search: number[] = []
   const serverSearch: number[] = []
   const searchField = local.getByRole('searchbox')
@@ -370,12 +391,12 @@ for (const profile of ['native', 'wan100ms'] as const) {
   await measureIsolated('active')
   await searchField.fill('')
   await waitForBoardState(local, 'active', '', true)
-  await local.getByRole('button', { name: 'Archive', exact: true }).first().click()
+  await navigateTo(local, 'Archive')
   await waitForBoardState(local, 'archived', '', true)
   await measureIsolated('archived')
   for (const query of querySamples) searchQueries[query.term] = { kind: query.kind, state: query.state, expectedCount: query.expectedCount, local: query.local, http: query.http, resultCounts: query.resultCounts }
   await searchField.fill('')
-  await local.getByRole('button', { name: 'Notes', exact: true }).click()
+  await navigateTo(local, 'Notes')
   await waitForBoardState(local, 'active', '', true)
   await ensureQuickCaptureExpanded(local)
   await local.getByLabel('New note text').fill('Ordinary synthetic capture text with Czech: Čaj po práci. '.repeat(12))
@@ -385,6 +406,8 @@ for (const profile of ['native', 'wan100ms'] as const) {
     const value = (window as unknown as { r3Metrics: { input: number[]; drafts: number[] } }).r3Metrics
     return { input: value.input, drafts: value.drafts }
   })
+  expect(typing.input.length).toBeGreaterThan(0)
+  expect(typing.drafts.length).toBeGreaterThan(0)
   await expect(local.locator('.sync-status')).toHaveText('Synced')
   await local.getByRole('button', { name: 'Open latest note', exact: true }).click()
   await expect(local.getByLabel('Note title', { exact: true })).toHaveValue('Draft typing benchmark 12345')
@@ -436,13 +459,13 @@ for (const profile of ['native', 'wan100ms'] as const) {
       throw error
     }
   }
-  const report = { profile, baseURL, transport, coldFirstBoard: cold, warmBoard: summary(warm), inputToFrame: summary(typing.input), localDraftPersistence: summary(typing.drafts), localSearch: summary(search), searchHttp: summary(serverSearch), searchQueries: Object.fromEntries(Object.entries(searchQueries).map(([term, value]) => [term, { ...value, localSummary: summary(value.local), httpSummary: summary(value.http) }])), secondClientVisibility: summary(visibility), renderedCards: await local.locator('.note-card').count() }
+  const report = { profile, baseURL, transport, coldFirstBoard: cold, warmBoard: summary(warm), firstUsableCard: summary(warmFrame), inputToFrame: summary(typing.input), localDraftPersistence: summary(typing.drafts), localSearch: summary(search), searchHttp: summary(serverSearch), searchQueries: Object.fromEntries(Object.entries(searchQueries).map(([term, value]) => [term, { ...value, localSummary: summary(value.local), httpSummary: summary(value.http) }])), secondClientVisibility: summary(visibility), renderedCards: await local.locator('.note-card').count() }
   reports.push(report)
-  console.log(JSON.stringify({ profile, transport, p95: { warmBoard: report.warmBoard.p95, input: report.inputToFrame.p95, draft: report.localDraftPersistence.p95, search: report.localSearch.p95, searchHttp: report.searchHttp.p95, visibility: report.secondClientVisibility.p95 }, coldFirstBoard: cold }))
+  console.log(JSON.stringify({ profile, transport, p95: { warmBoard: report.warmBoard.p95, firstUsableCard: report.firstUsableCard.p95, input: report.inputToFrame.p95, draft: report.localDraftPersistence.p95, search: report.localSearch.p95, searchHttp: report.searchHttp.p95, visibility: report.secondClientVisibility.p95 }, coldFirstBoard: cold }))
   await Promise.all(contexts.map((context) => context.close()))
   if (delayed) { delayed.closeAllConnections(); await new Promise<void>((done) => delayed.close(() => done())) }
 }
 } finally { await browser.close() }
 await mkdir(resolve(output, '..'), { recursive: true })
 await writeFile(output, JSON.stringify({ measuredAt: new Date().toISOString(), browser: 'Chromium', client: { platform: platform(), cpu: cpus()[0]?.model, logicalProcessors: cpus().length, memoryBytes: totalmem() }, iterations,
-  method: { warmBoard: 'navigation start to first enabled note card, retained account IndexedDB and HTTP cache; service workers blocked to isolate R3 sync from R5 updates', input: 'input event to next animation frame', localSearch: 'input event to the first browser animation frame where current search input, applied query and state markers, and expected zero/nonzero result count agree; frame timestamp is captured in-browser by a mutation observer; incremental active-board prefixes are typed one character at a time; isolated active common Czech (čaj), active common AND (synthetic notes), and archived rare exact probes reset to the applied empty query first; raw local and HTTP samples, state, and API result counts are recorded per query', localDraft: 'input event to matching IndexedDB draft transaction completion, including the local queue', visibility: 'creating IndexedDB transaction completion to second profile note card animation frame', wan: '50 ms before forwarding every HTTP request and 50 ms for every response chunk, including SSE; no bandwidth cap' }, reports }, null, 2))
+  method: { warmBoard: 'Playwright reload to first successful card visibility poll, with IndexedDB and HTTP cache retained and service workers blocked', firstUsableCard: 'navigation start to the first animation frame with a visible, enabled card button outside inert containers', input: 'capture input event to next animation frame, excluding search', localSearch: 'input event to the first browser animation frame where current search input, applied query and state markers, and expected zero/nonzero result count agree; frame timestamp is captured in-browser by a mutation observer; incremental active-board prefixes are typed one character at a time; isolated active common Czech (čaj), active common AND (synthetic notes), and archived rare exact probes reset to the applied empty query first; raw local and HTTP samples, state, and API result counts are recorded per query', localDraft: 'input event to matching IndexedDB draft transaction completion, including the local queue', visibility: 'creating IndexedDB transaction completion to second profile note card animation frame', wan: '50 ms before forwarding every HTTP request and 50 ms for every response chunk, including SSE; no bandwidth cap' }, reports }, null, 2))

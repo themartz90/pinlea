@@ -23,7 +23,8 @@ test('creates, assigns, renames, filters, searches offline, and deletes labels',
   await labelsDialog.getByLabel('New label', { exact: true }).fill('Práce')
   await page.getByRole('button', { name: 'Add label' }).click()
   await labelsDialog.getByRole('button', { name: 'Close labels' }).click()
-  await expect(page.getByRole('button', { name: 'Práce', exact: true })).toBeVisible()
+  const sidebarLabel = page.getByRole('button', { name: 'Práce (label)', exact: true })
+  await expect(sidebarLabel).toBeVisible()
 
   await ensureQuickCaptureExpanded(page)
 
@@ -36,9 +37,9 @@ test('creates, assigns, renames, filters, searches offline, and deletes labels',
   await page.getByRole('button', { name: 'Close editor' }).click()
   await expect(page.locator('.sync-status')).toHaveText('Synced')
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Práce', exact: true }).click()
+  await sidebarLabel.click()
   await expect(page.locator('.note-card').filter({ hasText: 'Organized note' })).toBeVisible()
-  const labelId = await page.getByRole('button', { name: 'Práce', exact: true }).getAttribute('data-label-id')
+  const labelId = await sidebarLabel.getAttribute('data-label-id')
   await expect.poll(async () => {
     const response = await page.request.get('/api/v1/search?q=Příliš&labelId=' + labelId)
     expect(response.status()).toBe(200)
@@ -61,7 +62,7 @@ test('creates, assigns, renames, filters, searches offline, and deletes labels',
   page.once('dialog', (dialog) => dialog.accept())
   await deleteLabels.getByRole('button', { name: 'Delete Osobní', exact: true }).click()
   await deleteLabels.getByRole('button', { name: 'Close labels' }).click()
-  await expect(page.getByRole('button', { name: 'Osobní', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Osobní (label)', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Clear search', exact: true }).click()
   await expect(page.locator('.note-card').filter({ hasText: 'Organized note' })).toBeVisible()
 })

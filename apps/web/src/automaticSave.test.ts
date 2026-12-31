@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { emptyDocument, markdownToContent } from '@openkeep/content'
-import { AutomaticSave, type AutomaticValues } from './automaticSave'
+import { AutomaticSave, automaticInput, type AutomaticValues } from './automaticSave'
 import type { AccountDatabase, LocalDraft, LocalNote } from './local'
 afterEach(() => vi.unstubAllGlobals())
 const values = (title: string): AutomaticValues => ({ type: 'text', title, sourceMode: true, sourceDraft: '', richDocument: emptyDocument(), items: [], color: 'neutral', background: null, labelIds: [], attachmentIds: [], drawing: null, drawingPreviewSource: '', audioAttachmentId: null })
@@ -14,6 +14,14 @@ function fixture() {
   const persistence = { ownBase: async (note: LocalNote) => note, create: vi.fn(async () => base), save: vi.fn(async () => base) }
   return { db, base, rows, persistence }
 }
+it('counts title characters like the API and leaves the original draft intact', () => {
+  const title = '📌'.repeat(1000)
+  expect(automaticInput(values(title), null).input.title).toBe(title)
+  const long = values(title + 'x')
+  expect(() => automaticInput(long, null)).toThrow('Shorten the title')
+  expect(long.title).toBe(title + 'x')
+})
+
 it('creates a body-only rich capture once, while an empty styled capture creates nothing', async () => {
   const f = fixture()
   const session = new AutomaticSave({ db: f.db, persistence: f.persistence, noteId: f.base.id, base: null, kind: 'capture', timestamp: () => f.base.createdAt })
@@ -26,6 +34,30 @@ it('creates a body-only rich capture once, while an empty styled capture creates
   expect(f.persistence.create.mock.calls[0]).toBeDefined()
   session.dispose()
 })
+it('keeps the draft and its save on the same base when the first server receipt arrives between them', async () => {
+  const f = fixture()
+  const pending = { ...f.base, revision: 0, localWriteId: 'original', localEpoch: 1 }
+  const acknowledged = { ...pending, revision: 1 }
+  let current = pending
+  const save = vi.fn(async (base: LocalNote) => {
+    if (base.revision !== [...f.rows.values()][0]?.baseNote?.revision) throw new Error('Different editing bases')
+    return { ...current, attachmentIds: ['image'] }
+  })
+  const persistence = { ...f.persistence, ownBase: async () => current, save }
+  const session = new AutomaticSave({ db: f.db, persistence, noteId: pending.id, base: pending, kind: 'editor', timestamp: () => pending.createdAt })
+  f.db.conflicts.get = vi.fn(async () => {
+    current = acknowledged
+    await session.refreshBase()
+    return undefined
+  }) as unknown as typeof f.db.conflicts.get
+  session.offer({ ...values(''), attachmentIds: ['image'] })
+  const result = await session.flush()
+  expect(result.error).toBe('')
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(result.base).toMatchObject({ revision: 1, attachmentIds: ['image'] })
+  session.dispose()
+})
+
 it('creates an attachment-only capture without requiring title or text', async () => {
   const f = fixture()
   const session = new AutomaticSave({ db: f.db, persistence: f.persistence, noteId: f.base.id, base: null, kind: 'capture', timestamp: () => f.base.createdAt })

@@ -12,6 +12,23 @@ async function signIn(page: Page, setup = true) {
 test.beforeEach(async ({ request }) => {
   expect((await request.post('http://127.0.0.1:3000/test/reset', { headers: { origin: test.info().project.use.baseURL as string } })).ok()).toBe(true)
 })
+test('closing a capture sends its saved change without waiting for the typing timer', async ({ page }) => {
+  await page.clock.install()
+  await signIn(page)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  await page.clock.pauseAt(new Date(Date.now() + 30_000))
+  const titles = async () => (await (await page.request.get('/api/v1/notes')).json()).notes.map((note: { title: string }) => note.title)
+  await page.getByRole('button', { name: 'Take a note…', exact: true }).click()
+  await page.getByLabel('New note title').fill('Closed capture')
+  await expect(page.locator('.sync-status')).toContainText('1 pending')
+  expect(await titles()).toEqual([])
+  await page.getByRole('button', { name: 'Close capture', exact: true }).click()
+  await expect.poll(titles).toEqual(['Closed capture'])
+  await page.clock.fastForward(1500)
+  await expect(page.locator('.sync-status')).toHaveText('Synced')
+  expect(await titles()).toEqual(['Closed capture'])
+})
+
 test('one word is captured once and synced while capture stays open, then later typing updates the same note', async ({ page, browser }) => {
   await signIn(page)
   await page.getByRole('button', { name: 'Take a note…', exact: true }).click()
@@ -310,6 +327,8 @@ test('does not restore history over locally pending automatic text', async ({ pa
   await expect(page.getByRole('button', { name: 'Restore revision 1', exact: true })).toBeVisible()
   await context.setOffline(true)
   await page.locator('.ProseMirror').fill('Pending text must survive')
+  await expect(page.getByRole('button', { name: 'Restore revision 1', exact: true })).toBeHidden()
+  await page.getByLabel('History and reminders', { exact: true }).click()
   await page.getByRole('button', { name: 'Restore revision 1', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('still waiting to sync')
   await expect(page.locator('.ProseMirror')).toHaveText('Pending text must survive')
@@ -351,6 +370,7 @@ test('autosaves typed text independently of a failed selected image', async ({ p
 
 test('waits for the first server acknowledgement before enabling reminders while text stays editable', async ({ page }) => {
   await signIn(page)
+  const reminderTime = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10) + 'T09:00'
   let release!: () => void; let entered!: () => void
   const waiting = new Promise<void>((resolve) => { entered = resolve }); const held = new Promise<void>((resolve) => { release = resolve })
   await page.route('**/api/v1/notes', async (route) => { if (route.request().method() !== 'POST') return route.continue(); entered(); await held; await route.continue() })
@@ -361,11 +381,14 @@ test('waits for the first server acknowledgement before enabling reminders while
   try {
     await page.locator('.note-card .note-open').click()
     await page.getByLabel('History and reminders', { exact: true }).click()
-    await page.getByLabel('Reminder date and time').fill('2027-01-01T09:00')
+    await page.getByLabel('Reminder date and time').fill(reminderTime)
     await expect(page.getByRole('button', { name: 'Set reminder', exact: true })).toBeDisabled()
     await expect(page.getByText('Reminders become available after this note syncs.', { exact: true })).toBeVisible()
     await page.locator('.ProseMirror').fill('Text keeps saving locally during the delayed create')
     await expect(page.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'true')
+    await expect(page.getByLabel('Reminder date and time')).toBeHidden()
+    await page.getByLabel('History and reminders', { exact: true }).click()
+    await expect(page.getByLabel('Reminder date and time')).toHaveValue(reminderTime)
   } finally { release() }
   await expect(page.getByRole('button', { name: 'Set reminder', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Set reminder', exact: true }).click()
@@ -383,7 +406,7 @@ test('enables reminders after another tab commits a pending create without adopt
   await page.getByRole('button', { name: 'Close capture', exact: true }).click()
   await page.locator('.note-card .note-open').click()
   await page.getByLabel('History and reminders', { exact: true }).click()
-  await page.getByLabel('Reminder date and time').fill('2027-01-01T09:00')
+  await page.getByRole('button', { name: 'Tomorrow 9:00', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Set reminder', exact: true })).toBeDisabled()
   // Load the development shell online while keeping the account's mutations queued.
   await page.route('**/api/**', (route) => route.abort())

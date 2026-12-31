@@ -33,8 +33,9 @@ export function HistoryControls({ noteId, currentRevision, disabled, beforeResto
   return <div className="history-controls">
     <button type="button" aria-expanded={open} disabled={disabled || loading || busy} onClick={() => void load()}>History</button>
     {open && loading && <p role="status">Loading history...</p>}
-    {open && !loading && (history.length ? <ol>{history.map((entry) => <li key={entry.revision}>
-      <span>Revision {entry.revision}: {entry.title || 'Untitled'} · {new Date(entry.createdAt).toLocaleString()}</span>
+    {open && !loading && (history.length ? <ol role="list">{history.map((entry) => <li key={entry.revision}>
+      <span title={entry.title || 'Untitled'}>{entry.title || 'Untitled'}</span>
+      <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
       <button type="button" disabled={busy || disabled} onClick={() => void restore(entry.revision)}>Restore revision {entry.revision}</button>
     </li>)}</ol> : !error && <p>No earlier revisions are retained.</p>)}
     {error && <p className="error" role="alert">{error}</p>}

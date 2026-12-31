@@ -7,6 +7,9 @@ test.beforeEach(async ({ request }) => {
 })
 
 test('retries an image upload without changing text and renders it after reopening', async ({ page }) => {
+  await page.addInitScript(() => window.addEventListener('error', event => {
+    if (event.message.includes('ResizeObserver')) document.documentElement.dataset.resizeError = event.message
+  }))
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('heading', { name: 'Set up Pinlea' })).toBeVisible()
   await page.getByLabel('Display name').fill('Martin')
@@ -43,6 +46,7 @@ test('retries an image upload without changing text and renders it after reopeni
   await page.getByRole('button', { name: 'Close editor' }).click()
   await expect(page.locator('.sync-status')).toHaveText('Synced')
   await expect(page.locator('.note-media')).toHaveCount(0)
+  await expect(page.locator('html')).not.toHaveAttribute('data-resize-error', /.+/)
 })
 
 test('retries finalization after a committed response is lost', async ({ page }) => {

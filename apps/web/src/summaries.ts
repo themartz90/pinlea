@@ -29,9 +29,15 @@ export function summaryAfterChanges(note: Note, changes: object, hasReminder?: b
   return summarize(updated, updated.hasReminder ?? hasReminder)
 }
 
+const summaryBatchSize = 512
+const orderFields = {
+  manual: ['rank', 'createdAt', 'id'],
+  created: ['createdOrder', 'id'],
+  modified: ['modifiedOrder', 'id']
+} as const
+
 export async function querySummaries(db: AccountDatabase, query: NoteQuery, limit = 100) {
   const terms = searchTerms(query.q ?? '')
-  const sort = query.sort === 'manual' ? 'rank+createdAt+id' : query.sort === 'created' ? 'createdOrder+id' : 'modifiedOrder+id'
   const matches = (note: LocalSummary) => (!query.labelId || note.labelIds.includes(query.labelId)) && (!query.color || note.color === query.color)
     && (!query.type || note.type === query.type) && terms.every((term) => note.tokens.includes(term))
     && (query.url === undefined || note.hasUrl === query.url) && (query.reminder === undefined || note.hasReminder === query.reminder)
@@ -48,13 +54,28 @@ export async function querySummaries(db: AccountDatabase, query: NoteQuery, limi
       return { notes: rows.slice(0, limit), hasMore: rows.length > limit }
     }
   }
+  // A Dexie filter walks the index one row at a time, blocking saves while
+  // it scans the board. Read bounded batches and apply the predicate here.
+  const fields = orderFields[query.sort ?? 'modified']
+  const index = `[section+${fields.join('+')}]`
   const result: LocalSummary[] = []
   for (const pinned of ['pinned', 'other']) {
     const section = `${query.state ?? 'active'}:${pinned}`
-    const rows = await db.summaries.where(`[section+${sort}]`).between([section, -Infinity], [section, Infinity])
-      .filter(matches)
-      .limit(limit + 1).toArray()
-    result.push(...rows)
+    let after: (string | number)[] = [section, -Infinity]
+    let size = Math.min(summaryBatchSize, limit + 1 - result.length)
+    while (true) {
+      const rows = await db.summaries.where(index).between(after, [section, Infinity], false).limit(size).toArray()
+      for (const note of rows) {
+        if (!matches(note)) continue
+        if (result.length === limit) return { notes: result, hasMore: true }
+        result.push(note)
+      }
+      const last = rows.at(-1)
+      if (!last || rows.length < size) break
+      // Include the tie-breaker so equal ranks and timestamps stay on the page.
+      after = [section, ...fields.map(field => last[field])]
+      size = summaryBatchSize
+    }
   }
-  return { notes: result.slice(0, limit), hasMore: result.length > limit }
+  return { notes: result, hasMore: false }
 }

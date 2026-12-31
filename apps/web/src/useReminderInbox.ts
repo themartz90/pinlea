@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type SetStateAction } from 'react'
 import type { InboxNotification } from '@openkeep/contracts'
 import { listNotificationsRequest } from './api'
 import { hasDevicePush } from './devicePush'
@@ -6,20 +6,28 @@ import { hasDevicePush } from './devicePush'
 export function useReminderInbox(accountId: string, inboxOpen: boolean) {
   const [notifications, setNotifications] = useState<InboxNotification[]>([])
   const [inboxError, setInboxError] = useState('')
+  const [inboxLoading, setInboxLoading] = useState(true)
+  const revision = useRef(0)
   const previous = useRef<{ accountId: string; ids: Set<string> } | null>(null)
 
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout>
-    if (previous.current?.accountId !== accountId) setNotifications([])
+    if (previous.current?.accountId !== accountId) {
+      setNotifications([])
+      setInboxLoading(true)
+      setInboxError('')
+    }
 
     async function poll() {
+      const version = revision.current
       try {
         const permitted = typeof Notification !== 'undefined' && Notification.permission === 'granted'
         if (!inboxOpen && !permitted) return
         const inbox = await listNotificationsRequest()
-        if (!active) return
+        if (!active || version !== revision.current) return
         setNotifications(inbox.notifications)
+        setInboxLoading(false)
         setInboxError('')
         const known = previous.current
         previous.current = { accountId, ids: new Set(inbox.notifications.map(item => item.id)) }
@@ -42,7 +50,10 @@ export function useReminderInbox(accountId: string, inboxOpen: boolean) {
           } catch { /* The browser may revoke permission or suspend notifications. */ }
         }
       } catch (cause) {
-        if (active) setInboxError(cause instanceof Error ? cause.message : 'Notifications could not be loaded.')
+        if (active && version === revision.current) {
+          setInboxLoading(false)
+          setInboxError(cause instanceof Error ? cause.message : 'Notifications could not be loaded.')
+        }
       } finally {
         if (active) timer = setTimeout(poll, 15_000)
       }
@@ -51,5 +62,10 @@ export function useReminderInbox(accountId: string, inboxOpen: boolean) {
     return () => { active = false; clearTimeout(timer) }
   }, [accountId, inboxOpen])
 
-  return { notifications, setNotifications, inboxError }
+  function updateInbox(change: SetStateAction<InboxNotification[]>) {
+    // A read or dismiss acknowledgement takes precedence over an older poll.
+    revision.current++
+    setNotifications(change)
+  }
+  return { notifications, updateInbox, inboxError, inboxLoading }
 }
